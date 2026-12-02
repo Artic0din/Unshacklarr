@@ -8,6 +8,8 @@ Every change worth knowing, newest first. The format follows
 
 ### Security
 
+- **cryptography 51.0.0.** Its wheels carry OpenSSL 4.1.1, which includes the December 2026 security fixes.
+  The app uses cryptography for push notifications and offsite backups.
 - **Signing in through a reverse proxy is changed with the password only.** A session alone could turn it on for any
   address, and that access would have outlived a new password.
 - **Wrong passwords are counted per IPv6 network (/64).** A client could get a fresh limit with each address of its
