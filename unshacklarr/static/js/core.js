@@ -204,7 +204,11 @@ async function responseError(response) {
         const beforeQ = seg.slice(0, q), afterQ = seg.slice(q + 1);
         if (!beforeQ.includes("@") && (!beforeQ.includes(":") || beforeQ.startsWith("["))) return m;
         const head = after.split("?", 1)[0];
-        if (afterQ.includes("=") || head.includes("&") || head.includes("=")) return "//***" + trailOf(after);
+        const colon = beforeQ.lastIndexOf(":"), port = colon >= 0 ? beforeQ.slice(colon + 1) : "";
+        const isPort = /^\d{1,5}$/.test(port);
+        if (isPort || (beforeQ.includes("@") && afterQ.includes("=")) || head.includes("&") || head.includes("=")) {
+          return "//***" + trailOf(after);
+        }
       }
       return `//***@${after}`;
     })
