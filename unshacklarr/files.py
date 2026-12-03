@@ -37,13 +37,23 @@ SENSITIVE_HEADER = re.compile(
     r"\b(Authorization:\s*(?:Bearer|Basic)\s+|(?:X-Api-Key|X-Secret-Key|Api-Key):\s*)\S+|\b((?:Set-)?Cookie:)\s*[^\r\n]+",
     re.IGNORECASE,
 )
+# a query after anything (an absolute URL, a relative one as in "url: /seg.mp4?...", a JSON-escaped one, a bare file
+# name), never the ? ending a sentence; a fragment after a path, or one that carries a value. Linear on any text
+URL_QUERY = re.compile(r"(?<=\S)\?(?=[\w%&=])\S*")
+URL_FRAGMENT = re.compile(r"(?<!\S)([^\s#]+)(#\S*)")
 
 
-def no_credentials(text) -> str:
-    """A public message with credentials in URLs and HTTP metadata masked."""
+def mask_credentials(text) -> str:
+    """Credentials in URLs and HTTP metadata masked, the rest as written: what tells whether a value holds a secret."""
     masked = CREDENTIALS.sub("//***@", str(text))
     masked = SENSITIVE_QUERY.sub(r"\1***", masked)
     return SENSITIVE_HEADER.sub(lambda match: f"{(match.group(1) or match.group(2)).rstrip()} ***", masked)
+
+
+def no_credentials(text) -> str:
+    """A public message: credentials masked, and no URL keeps its query or a fragment that may carry a token."""
+    masked = URL_QUERY.sub("", mask_credentials(text))
+    return URL_FRAGMENT.sub(lambda m: m[1] if "/" in m[1] or "=" in m[2] else m[0], masked)
 
 
 PRIVATE_QUERY_KEY = re.compile(
@@ -55,7 +65,7 @@ PRIVATE_QUERY_KEY = re.compile(
 def display_argument(value: str) -> str:
     if PRIVATE_QUERY_KEY.search(unquote(value)):
         return "***"
-    return no_credentials(value)
+    return mask_credentials(value)
 
 
 def read_json(path: Path, empty, strict: bool = False, invalid_raises: bool = False):
