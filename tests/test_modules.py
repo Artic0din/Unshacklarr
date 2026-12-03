@@ -232,6 +232,8 @@ def test_public_url_rules_are_linear():
     assert display_argument("http://user:pa'ss)1@proxy:8080") == "http://***@proxy:8080"
     assert no_credentials("http://user:pa'ss)1@proxy:8080/seg.mp4?hdnea=fixture") == "http://***@proxy:8080/seg.mp4"
     assert "secret" not in no_credentials("https://example.com:8443?email=a@b&sig=secret")
+    assert "private.test" not in no_credentials("https://example.com:8443?email=a@private.test")
+    assert "private.test" not in no_credentials("http://u:p@host?mail=a@private.test/path")
     assert "secret" not in no_credentials("http://u:p@host?mail=a@b.com/x&sig=secret")
 
 

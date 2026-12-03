@@ -54,12 +54,12 @@ def _mask_userinfo(match: re.Match[str]) -> str:
 
 def _mask_userinfo_public(match: re.Match[str]) -> str:
     seg, after = match.group(1), match.group(2)
-    before_q, sep, _ = seg.partition("?")
+    before_q, sep, after_q = seg.partition("?")
     if sep:
         if "@" not in before_q and (":" not in before_q or before_q.startswith("[")):
             return match.group(0)
         head = after.split("?", 1)[0]
-        if "&" in head or "=" in head:
+        if "=" in after_q or "&" in head or "=" in head:
             return "//***" + after[len(after.rstrip(".,;:!?)'\"]")):]
     return f"//***@{after}"
 

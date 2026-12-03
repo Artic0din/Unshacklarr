@@ -2054,7 +2054,7 @@ def test_browser_response_errors_redact_sensitive_detail():
 const tr = (text) => text;
 ''' + function + r'''
 const privateValue = "not-for-display-123";
-const body = `Wrong password: retry\nGET /callback?access_token=${privateValue}\nDetached ?token=${privateValue} &api-key=${privateValue}\nhttps://example.com:8443?email=a@b&sig=${privateValue}\nX-Secret-Key: ${privateValue}\nhttp://:${privateValue}@example.invalid`;
+const body = `Wrong password: retry\nGET /callback?access_token=${privateValue}\nDetached ?token=${privateValue} &api-key=${privateValue}\nhttps://example.com:8443?email=a@b&sig=${privateValue}\nhttps://example.com:8443?email=a@private.test\nhttp://u:p@host?mail=a@private.test/path\nX-Secret-Key: ${privateValue}\nhttp://:${privateValue}@example.invalid`;
 const response = { status: 401, statusText: "Unauthorized", text: async () => body };
 responseError(response).then((error) => console.log(JSON.stringify({
   message: error.message,
@@ -2072,6 +2072,7 @@ responseError(response).then((error) => console.log(JSON.stringify({
     assert "token=***" in result["detail"]
     assert "api-key=***" in result["detail"]
     assert "sig=" not in result["detail"]
+    assert "private.test" not in result["detail"]
     assert "X-Secret-Key: ***" in result["detail"]
     assert "http://***@example.invalid" in result["detail"]
     assert result["control"].startswith("Wrong password: retry")
@@ -2090,7 +2091,11 @@ const tr = (text) => text;
 ''' + function + r'''
 const body = "//" + ":".repeat(100000);
 const response = { status: 500, statusText: "Error", text: async () => body };
-responseError(response).then((error) => console.log(error.detail.length));
+const dots = "a?" + ".".repeat(16000) + "a";
+Promise.all([
+  responseError(response),
+  responseError({ status: 500, statusText: "Error", text: async () => dots }),
+]).then(([error]) => console.log(error.detail.length));
 '''
     run = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=1)
     assert run.returncode == 0, run.stderr
