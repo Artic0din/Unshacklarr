@@ -158,6 +158,7 @@ Every change worth knowing, newest first. The format follows
 ### Fixed
 
 - Searched and listed with the profile and proxy settings under `dl:` in `unshackle.yaml`, as downloads do, so the Episodes tab, programme searches and the daily service check no longer call a title or service unavailable that downloads reach. (#326)
+- **Test this series no longer shows an episode as on the service under another episode's name.** An episode whose number, or a part of it, belongs to another episode by its title or a map is shown as not on the service. (#343)
 - Kept Add in a service's Cookies after its first cookie file, so a file for another profile can be added. Adding refuses a profile that already has a file. Replace still overwrites its own file.
 - **Download jobs kept their episode order across restarts.**
   Activity kept completed episodes and let users retry failed or stopped downloads.
@@ -193,6 +194,7 @@ Every change worth knowing, newest first. The format follows
 - Restored 44 px input heights on touch in the Series drawer settings.
 - Made Escape dismiss a tooltip without also closing the Series drawer or Inbox.
 - Restored translations for the device picker and other short labels that name a service.
+- Translated Inbox notifications in full: what happened, every line of the message (long paths and links included) and a job's grouped episodes no longer stay in English. (#391)
 - Restored the Activity view from browser history even when the same jump opened or closed the Inbox.
 - Stopped browser Back and Forward from focusing a Settings row when arriving from another tab.
 - Kept same-number episodes from different series in Catch up history, including in search and Failed.
