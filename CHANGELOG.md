@@ -157,6 +157,7 @@ Every change worth knowing, newest first. The format follows
 
 ### Fixed
 
+- Kept keyboard focus on the same checkbox or button when Activity's Languages and Upgrades lists refresh, instead of dropping it to the page.
 - Kept Add in a service's Cookies after its first cookie file, so a file for another profile can be added. Adding refuses a profile that already has a file. Replace still overwrites its own file.
 - **Download jobs kept their episode order across restarts.**
   Activity kept completed episodes and let users retry failed or stopped downloads.
