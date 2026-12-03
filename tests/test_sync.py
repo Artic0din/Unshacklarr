@@ -6828,6 +6828,22 @@ def test_the_series_own_profile_and_proxy_win_over_unshackle_yaml(tmp_path, monk
         fresh_backend.cached_get("/api/config", cache_404=True)
     assert fresh_backend._down == {}
 
+    # In-flight successful /api/config on old server does not overwrite new server's cache after configure()
+    fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://old.test", "unshackle_api_key": "k" * 32})
+    def switch_and_return_old(path, **kw):
+        fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://new.test", "unshackle_api_key": "k" * 32})
+        fresh_backend._config = (100.0, {"dl": {"profile": "new-server"}})
+        return {"config": {"dl": {"profile": "old-server"}}}
+    monkeypatch.setattr(fresh_backend, "cached_get", switch_and_return_old)
+    assert fresh_backend.config() == {"dl": {"profile": "old-server"}}
+    assert fresh_backend._config[1] == {"dl": {"profile": "new-server"}}
+
+    # Non-dict dl section in /api/config falls back cleanly to DownStream options instead of crashing
+    fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://list.test", "unshackle_api_key": "k" * 32})
+    monkeypatch.setattr(fresh_backend, "cached_get", lambda path, **kw: {"config": {"dl": ["bad"]}})
+    assert fresh_backend.dl_config() == {}
+    assert sync.sign_in_params({"service": "MLT", "options": {"--profile": "own"}}, {}, fresh_backend) == {"profile": "own"}
+
 
 def test_a_retry_goes_before_the_episodes_still_to_come(tmp_path, monkeypatch):
     # In its job, a retried episode is next; on its own, it gets the first slot free, the job running lending its own

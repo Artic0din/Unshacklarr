@@ -578,7 +578,8 @@ class Unshackle:
 
     def dl_config(self) -> dict:
         """The `dl:` section of its unshackle.yaml (secrets redacted), kept 10 minutes."""
-        return self.config().get("dl") or {}
+        dl = self.config().get("dl")
+        return dl if isinstance(dl, dict) else {}
 
     def cdm_config(self) -> dict:
         """The `cdm:` section of its unshackle.yaml: the device each service decrypts with, and the default."""
@@ -588,11 +589,13 @@ class Unshackle:
         """Its unshackle.yaml (secrets redacted), kept 10 minutes."""
         fetched, config = self._config
         if not fetched or time.monotonic() - fetched > 600:
+            down = self._down
             payload = self.cached_get("/api/config", cache_404=True)
             if not isinstance(payload, dict) or not isinstance(payload.get("config"), dict):
                 return {}
             config = payload["config"]
-            self._config = (time.monotonic(), config)
+            if self._down is down:
+                self._config = (time.monotonic(), config)
         return config
 
     def relayed(self, payload: dict) -> dict:

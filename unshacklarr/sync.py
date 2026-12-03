@@ -3678,7 +3678,8 @@ def sign_in_params(show: dict, config: dict, backend: Unshackle) -> dict:
     """What picks a lookup's login and server: the series' profile, proxy and relay, over the profile and proxy of
     unshackle.yaml's dl: (serve does not apply it). Its remote and server are not taken: only the series relays a lookup."""
     try:
-        dl_config = backend.dl_config() or {}
+        raw_dl = backend.dl_config()
+        dl_config = raw_dl if isinstance(raw_dl, dict) else {}
     except UnshackleError as e:
         if getattr(e, "retry_after", None):
             raise
