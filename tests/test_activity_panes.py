@@ -1033,20 +1033,33 @@ const src = fs.readFileSync(process.argv[1], "utf8");
 const grab = (name) => src.match(new RegExp(`(?:async )?function ${name}\\b[\\s\\S]*?\\n}\\n`))[0];
 const posts = [];
 const card = { id: "waiting-736f6e6172722d346b-42", episodeId: 42, instance: "sonarr-4k", sxxeyy: "S01E02",
-  series: "Show", outcome: "running", waiting: true, paused: true };
+  series: "Show", service: "TEST", kind: "manual", started: "2026-12-04T01:29:00Z", outcome: "running", waiting: true, paused: true };
 const historyCard = { id: "20261204-013000-42", episodeId: 42, instance: "sonarr-4k", sxxeyy: "S01E02",
-  series: "Show", outcome: "cancelled", waiting: false, started: "2026-12-04T01:30:00Z" };
-function runCase(width, viaCancel) {
+  series: "Show", service: "TEST", kind: "manual", outcome: "cancelled", waiting: false, started: "2026-12-04T01:30:00Z" };
+function runCase(width, mode) {
   const classes = new Set(["open"]);
-  const stub = () => ({ textContent: "", value: "", hidden: false, classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) }, replaceChildren() {} });
-  const con = stub();
-  let rendered = null, nothing = 0, inflightLabels = null;
+  const stub = () => ({ textContent: "", title: "", value: "", hidden: false, open: false,
+    classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) }, replaceChildren() {}, cloneNode() { return { onclick: null }; } });
+  const con = stub(), raw = stub();
+  raw.open = true;
+  let rendered = null, nothing = 0, inflight = null, streamed = [], docks = [];
+  const stack = mode === "phone-reload" || width <= 700 ? [{}, { activity: { id: card.id, tool: false, backKey: null, hash: "#log" } }] : [{}];
+  let idx = stack.length - 1;
+  const history = {
+    get state() { return stack[idx]; },
+    replaceState(s) { stack[idx] = s; },
+    back() { if (idx > 0) idx -= 1; },
+  };
   const ctx = {
     innerWidth: width,
-    history: {},
+    history,
+    LOCALE: "en",
+    S: { series: [] },
+    KIND: { manual: "started by hand" },
+    termFor: null,
     document: { querySelectorAll: () => [] },
-    $: (sel) => (sel === "#con" ? con : stub()),
-    el: (tag, props = {}, ...children) => ({ tag, ...props, children }),
+    $: (sel) => (sel === "#con" ? con : sel === "#cd-raw" ? raw : stub()),
+    el: (tag, props = {}, ...children) => ({ tag, ...props, children, cloneNode() { return { tag, ...props, children }; } }),
     isLive: (c) => c.outcome === "running",
     itemKey: (i) => (i ? (i.job ? `job:${i.job}` : i.id) : null),
     itemRow: (i) => i,
@@ -1057,41 +1070,62 @@ function runCase(width, viaCancel) {
     recordActivityDetail() {},
     markPicked: () => "downloads",
     renderJob() {},
-    renderDetail: (c) => { rendered = { id: c.id, acts: ctx.runActs(c).map((a) => [a.textContent, a.dataset?.fk]) }; },
+    thumb: () => ({}),
+    posterOf: () => "",
+    svcName: (s) => s,
+    day: () => "today",
+    time: () => "01:30",
+    runBody: () => [],
+    streamRun: (c) => streamed.push(c.id),
+    renderDock: (d) => docks.push(d),
+    dockOf: (c) => ({ id: c.id }),
+    onRendered: (r) => { rendered = r; },
     nothingPicked: () => { rendered = null; nothing += 1; },
     setupButton: () => "",
     signInAction: () => "",
     toast() {},
     api: async (path) => {
       posts.push(path);
-      inflightLabels = ctx.runActs(ctx.runCards[0]).map((a) => a.textContent);
+      inflight = { labels: ctx.runActs(ctx.runCards[0]).map((a) => a.textContent), rawHidden: raw.hidden, streamed: [...streamed], lastDock: docks[docks.length - 1] };
       return {};
     },
     renderConsole: () => ctx.drawConsole(false),
     openActivity: () => {
-      ctx.runCards = width > 700 ? [historyCard] : [historyCard];
+      ctx.runCards = mode === "phone-reload" ? [card] : [historyCard];
+      ctx.runsLoaded = true;
       ctx.renderConsole();
     },
   };
   vm.createContext(ctx);
-  vm.runInContext(`var runCards = [${JSON.stringify(card)}], picked_run = ${JSON.stringify(card.id)}, conFilter = "all", runsShown = 50, landOnLive = false;\n` +
-    ["jobsOf", "drawConsole", "cancelLocally", "unqueue", "runActs"].map(grab).join("\n"), ctx);
-  const initialLabels = ctx.runActs(ctx.runCards[0]).map((a) => a.textContent);
+  vm.runInContext(
+    `var runCards = ${mode === "phone-reload" ? "[]" : `[${JSON.stringify(card)}]`}, picked_run = ${JSON.stringify(card.id)}, conFilter = "all", runsShown = 50, landOnLive = false, runsLoaded = ${mode !== "phone-reload"}, runBackKey = null, activityDetail = ${width <= 700 ? JSON.stringify({ id: card.id }) : "null"};\n` +
+    ["jobsOf", "drawConsole", "dropWaitingDetail", "renderDetail", "cancelLocally", "unqueue", "runActs"].map(grab).join("\n") +
+    "\nconst _origRenderDetail = renderDetail; renderDetail = (c) => { _origRenderDetail(c); onRendered({ id: c.id, acts: runActs(c).map((a) => [a.textContent, a.dataset?.fk]) }); };",
+    ctx
+  );
   return (async () => {
-    if (viaCancel) {
+    if (mode === "cancel") {
+      const initialLabels = ctx.runActs(ctx.runCards[0]).map((a) => a.textContent);
       const cancel = ctx.runActs(ctx.runCards[0]).find((a) => a.textContent === "Cancel");
       await cancel.onclick();
-    } else {
-      ctx.openActivity();
+      return { initialLabels, inflight, picked: ctx.picked_run, rendered, nothing, conOpen: classes.has("open"), stack, idx, streamed };
     }
-    return { initialLabels, inflightLabels, picked: ctx.picked_run, rendered, nothing, conOpen: classes.has("open") };
+    if (mode === "phone-reload") {
+      ctx.renderConsole();
+      const beforeLoad = ctx.picked_run;
+      ctx.openActivity();
+      return { beforeLoad, picked: ctx.picked_run, renderedId: rendered?.id, conOpen: classes.has("open") };
+    }
+    ctx.openActivity();
+    return { picked: ctx.picked_run, renderedId: rendered?.id, conOpen: classes.has("open") };
   })();
 }
 (async () => {
-  const desktop = await runCase(1200, true);
-  const mobile = await runCase(600, true);
-  const externalRefresh = await runCase(1200, false);
-  console.log(JSON.stringify({ posts, desktop, mobile, externalRefresh }));
+  const desktop = await runCase(1200, "cancel");
+  const mobile = await runCase(600, "cancel");
+  const externalRefresh = await runCase(1200, "refresh");
+  const phoneReload = await runCase(600, "phone-reload");
+  console.log(JSON.stringify({ posts, desktop, mobile, externalRefresh, phoneReload }));
 })();
 """, str(JS / "activity.js"))
     assert result["posts"] == [
@@ -1099,14 +1133,22 @@ function runCase(width, viaCancel) {
         "/api/queue/42/remove?sonarr=sonarr-4k",
     ]
     assert result["desktop"]["initialLabels"] == ["Cancel"]
-    assert "Delete" not in result["desktop"]["inflightLabels"]
-    assert "Save diagnostic" not in result["desktop"]["inflightLabels"]
+    assert result["desktop"]["inflight"] == {"labels": [], "rawHidden": True, "streamed": [], "lastDock": None}
     assert result["desktop"]["picked"] == "20261204-013000-42"
     assert result["desktop"]["rendered"]["id"] == "20261204-013000-42"
     assert ["Delete", "delete"] in result["desktop"]["rendered"]["acts"]
+    assert result["desktop"]["streamed"] == ["20261204-013000-42"]
     assert result["mobile"]["picked"] is None
     assert result["mobile"]["rendered"] is None
     assert result["mobile"]["nothing"] == 1
     assert result["mobile"]["conOpen"] is False
+    assert result["mobile"]["idx"] == 0
+    assert result["mobile"]["stack"] == [{}, {}]
     assert result["externalRefresh"]["picked"] == "20261204-013000-42"
-    assert result["externalRefresh"]["rendered"]["id"] == "20261204-013000-42"
+    assert result["externalRefresh"]["renderedId"] == "20261204-013000-42"
+    assert result["phoneReload"] == {
+        "beforeLoad": "waiting-736f6e6172722d346b-42",
+        "picked": "waiting-736f6e6172722d346b-42",
+        "renderedId": "waiting-736f6e6172722d346b-42",
+        "conOpen": True,
+    }

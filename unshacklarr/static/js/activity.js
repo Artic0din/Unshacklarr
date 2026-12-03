@@ -6,7 +6,7 @@ const OUTCOME = { running: "Running", downloaded: "Downloaded", failed: "Failed"
 const outcomeOf = (c) => c.outcome === "unavailable" && c.notOn ? trWith("Not on {0}", c.notOn) : OUTCOME[c.outcome] || c.outcome;
 const KIND = { auto: "automatic sync", burst: "release time", manual: "started by hand", retry: "retried by hand", upgrade: "better language" };
 let term = null, termFit = null, termSocket = null, termFor = null, runsShown = 50, runsTimer = null;
-let runCards = [], picked_run = null, conFilter = "all";
+let runCards = [], picked_run = null, conFilter = "all", runsLoaded = false;
 let landOnLive = false;  // the menu's Activity was clicked: the next list shows what runs
 const speedLog = {};  // run id -> [[time, progress]], for the time left
 
@@ -60,6 +60,7 @@ async function openActivity() {
   // the request began, further on in the same step, stays; an answer further on than that message is newer)
   const drawn = new Map(runCards.map((c) => [c.id, c]));
   runCards = cards.map((c) => { const was = drawn.get(c.id); return isLive(c) && was?.liveAt >= asked && further(was, c) ? was : c; });
+  runsLoaded = true;
   forgetGoneRuns();
   clearTimeout(runsTimer);
   renderConsole();
@@ -224,10 +225,9 @@ function drawConsole(liveOnly) {  // liveOnly: a tick of the live feed, the same
     recordActivityDetail(picked_run);
   }
   landOnLive = false;
-  // A queued card removed or promoted since last draw no longer has a waiting-* row to show.
-  if (picked_run?.startsWith("waiting-") && !runCards.some((c) => c.id === picked_run)) {
-    picked_run = null;
-    $("#con").classList.remove("open");
+  // A queued card removed or promoted after /api/runs has loaded no longer has a waiting-* row to show.
+  if (typeof runsLoaded !== "undefined" && runsLoaded && picked_run?.startsWith("waiting-") && !runCards.some((c) => c.id === picked_run)) {
+    dropWaitingDetail(picked_run);
   }
   // On a wide screen, something is always shown: what runs first, else the latest download.
   if (!picked_run && innerWidth > 700) picked_run = itemKey(liveItems[0] || jobsOf(runCards)[0]) || null;
@@ -982,6 +982,18 @@ $("#con-downloads").onclick = (e) => {
   $("#con").classList.remove("open"); picked_run = null; renderConsole();
 };
 $("#cd-back").onclick = () => history.state?.activity ? history.back() : closeActivityDetail();
+function dropWaitingDetail(id) {
+  picked_run = null;
+  if (typeof runBackKey !== "undefined") runBackKey = null;
+  if (typeof $ === "function") $("#con")?.classList.remove("open");
+  if (typeof activityDetail !== "undefined" && activityDetail?.id === id) activityDetail = null;
+  if (typeof history !== "undefined" && history.state?.activity?.id === id) {
+    const next = { ...history.state };
+    delete next.activity;
+    history.replaceState?.(next, "");
+    history.back?.();
+  }
+}
 function closeActivityDetail(restoreFocus = true) {
   landOnLive = false;
   activityDetail = null;
@@ -1052,9 +1064,10 @@ function renderDetail(c) {
   const parts = [head, ...runBody(c)];
   $("#cd-main").replaceChildren(el("div", { style: "display:grid;gap:18px" }, ...parts));
   glideBars($("#cd-main"));
-  $("#cd-raw").hidden = !!c.waiting;  // not started: no output yet
-  if ($("#cd-raw").open && !c.waiting && termFor !== c.id) streamRun(c);
-  renderDock(c.waiting ? null : dockOf(c));
+  const noRun = !!c.waiting || !!c.id?.startsWith("waiting-");
+  $("#cd-raw").hidden = noRun;  // not started: no output yet
+  if ($("#cd-raw").open && !noRun && termFor !== c.id) streamRun(c);
+  renderDock(noRun ? null : dockOf(c));
 }
 /* The bar at the bottom of a job or a download: the episode going on (or how it ended), the job's actions on a phone
    (its head has them on a wide screen), and the output, opened over the page. Its elements stay from one draw to the
@@ -1137,7 +1150,7 @@ const ACT_ICONS = {
   signin: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>',
 };
 function cardActs(c) {
-  const live = isLive(c), signIn = signInFailed(c);
+  const live = isLive(c), finished = !live && !c.id?.startsWith("waiting-"), signIn = signInFailed(c);
   const act = (kind, label, run, extra = "") => {
     const b = el("button", { type: "button", className: `jact ${extra}`, ariaLabel: label, dataset: { focusKey: `${kind}:${c.id}`, fk: `${label}:${c.id}` }, onclick: (e) => run(c, e.currentTarget) });
     b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ACT_ICONS[kind]}</svg>`;
@@ -1146,12 +1159,12 @@ function cardActs(c) {
   return [
     setupButton(c),
     live && c.job_id ? act("stop", "Stop", stopRun, "danger") : "",
-    !live && c.outcome === "kept" ? act("import", "Import anyway", importKept) : "",
-    !live && c.outcome === "import" ? act("import", "Import", importKept, "primary") : "",
+    finished && c.outcome === "kept" ? act("import", "Import anyway", importKept) : "",
+    finished && c.outcome === "import" ? act("import", "Import", importKept, "primary") : "",
     signIn ? act("signin", "Fix sign-in", fixSignIn, "primary") : "",
-    !live && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? act("retry", "Retry", retryRun, signIn ? "" : "primary") : "",
-    !live && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? act("opts", "Retry with…", (card) => openRetryOptions(card)) : "",
-    !live && !c.id?.startsWith("waiting-") ? act("delete", "Delete", deleteRun, "danger") : "",
+    finished && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? act("retry", "Retry", retryRun, signIn ? "" : "primary") : "",
+    finished && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? act("opts", "Retry with…", (card) => openRetryOptions(card)) : "",
+    finished ? act("delete", "Delete", deleteRun, "danger") : "",
   ].filter(Boolean);
 }
 /* The service whose sign-in failed the attempt, and on which server (the first schema's single failure too): a retry
@@ -1168,19 +1181,19 @@ function signInAction(c, primary = true) {
 }
 /* What can be done with an attempt: stop it, import it anyway, fix its sign-in, retry it, forget it. */
 function runActs(c) {
-  const live = isLive(c), signIn = signInAction(c);
+  const live = isLive(c), finished = !live && !c.id?.startsWith("waiting-"), signIn = signInAction(c);
   return [
     setupButton(c),
     signIn,
     live && c.job_id ? el("button", { className: "btn small danger", textContent: "Stop", dataset: { fk: "stop" }, onclick: (e) => stopRun(c, e.target) }) : "",
     live && c.waiting && c.episodeId ? el("button", { className: "btn small danger", textContent: "Cancel", dataset: { fk: `cancel:${c.id}` }, onclick: () => unqueue(c) }) : "",
-    !live && (c.outcome === "kept" || c.outcome === "import") ? el("button", { className: `btn small${c.outcome === "import" ? " primary" : ""}`, textContent: c.outcome === "kept" ? "Import anyway" : "Import", dataset: { fk: "import" }, onclick: (e) => importKept(c, e.target) }) : "",
-    !live && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? el("button", { className: `btn small${signIn ? "" : " primary"}`, textContent: "Retry", dataset: { fk: "retry" }, onclick: (e) => retryRun(c, e.target) }) : "",
-    !live && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? el("button", { className: "btn small", textContent: "Retry with…", dataset: { fk: "retry-with" },
+    finished && (c.outcome === "kept" || c.outcome === "import") ? el("button", { className: `btn small${c.outcome === "import" ? " primary" : ""}`, textContent: c.outcome === "kept" ? "Import anyway" : "Import", dataset: { fk: "import" }, onclick: (e) => importKept(c, e.target) }) : "",
+    finished && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? el("button", { className: `btn small${signIn ? "" : " primary"}`, textContent: "Retry", dataset: { fk: "retry" }, onclick: (e) => retryRun(c, e.target) }) : "",
+    finished && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? el("button", { className: "btn small", textContent: "Retry with…", dataset: { fk: "retry-with" },
       title: "Retry with other download options, this time only", onclick: () => openRetryOptions(c) }) : "",
-    !live && !c.id?.startsWith("waiting-") ? el("button", { className: "btn small", textContent: "Save diagnostic", dataset: { fk: "diagnostic" }, title: "A file to attach to a GitHub issue: versions, settings and this attempt's log, without passwords, keys or tokens",
+    finished ? el("button", { className: "btn small", textContent: "Save diagnostic", dataset: { fk: "diagnostic" }, title: "A file to attach to a GitHub issue: versions, settings and this attempt's log, without passwords, keys or tokens",
       onclick: () => downloadDiagnostic(c) }) : "",
-    !live && !c.id?.startsWith("waiting-") ? el("button", { className: "btn small danger", textContent: "Delete", dataset: { focusKey: `delete:${c.id}`, fk: "delete" }, onclick: (e) => deleteRun(c, e.target) }) : "",
+    finished ? el("button", { className: "btn small danger", textContent: "Delete", dataset: { focusKey: `delete:${c.id}`, fk: "delete" }, onclick: (e) => deleteRun(c, e.target) }) : "",
   ].filter(Boolean);
 }
 async function downloadDiagnostic(c) {
@@ -1342,7 +1355,7 @@ $("#cd-raw").addEventListener("toggle", () => {
   if (!$("#cd-raw").open) return closeSheet();  // its head pressed: down again
   if (picked_run?.startsWith("job:")) { if (termFor !== picked_run) streamJob(picked_run.slice(4)); return; }
   const c = runCards.find((x) => x.id === picked_run);
-  if (c && !c.waiting && termFor !== c.id) streamRun(c);
+  if (c && !c.waiting && !c.id?.startsWith("waiting-") && termFor !== c.id) streamRun(c);
 });
 /* The output's bytes as text, a character cut between two chunks kept for the next. */
 function termFilter() {
@@ -1467,10 +1480,7 @@ async function unqueue(c) {
   } catch {
     toast(`${c.sxxeyy} had already started: stop it from its card`);
   }
-  if (typeof picked_run !== "undefined" && picked_run === c.id) {
-    picked_run = null;
-    if (typeof $ === "function") $("#con")?.classList.remove("open");
-  }
+  if (typeof picked_run !== "undefined" && picked_run === c.id) dropWaitingDetail(c.id);
   openActivity();
 }
 async function stopRun(c, button) {
