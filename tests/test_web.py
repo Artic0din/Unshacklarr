@@ -6672,17 +6672,27 @@ def test_run_history_and_the_diagnostic_mask_the_same_secret_shapes(redactor, li
 
 def test_a_diagnostic_shows_no_secret_header_or_query_from_its_settings_card_or_log(tmp_path, monkeypatch):
     import json
+    import re
     from unshacklarr import web
     monkeypatch.setattr(web.sonarr_sync, "RUNS_DIR", tmp_path)
     lines = [line for line, _ in SECRET_SHAPES]
-    (tmp_path / "r1.json").write_text(json.dumps({"tvdbId": 1, "series": "Show", "sxxeyy": "S01E01", "detail": lines}))
-    (tmp_path / "r1.log").write_text("\n".join(lines) + "\n")
+    multiline = "Response headers:\r\nAuthorization: Bearer b3.r~1\r\nCookie: sid=c0o.k6"
+    (tmp_path / "r1.json").write_text(json.dumps({
+        "tvdbId": 1, "series": "Show", "sxxeyy": "S01E01",
+        "detail": lines, "raw": multiline, "single": "X-Api-Key: k3:y.3",
+    }))
+    (tmp_path / "r1.log").write_text("\n".join([*lines, "X-Api-Key:"]) + "\n")
     monkeypatch.setattr(web, "read_config", lambda: {"series": {}, "settings": {"headers": lines}})
     monkeypatch.setattr(web, "public_config", lambda c: c)
     text = web.diagnostic("r1")
     for line, secret in SECRET_SHAPES:
         assert secret not in text, line
     assert "Max retries exceeded with url: /a.m3u8?" in text  # the rest of the line stays
+    json_blocks = re.findall(r"```json\n(.*?)\n```", text, flags=re.S)
+    assert len(json_blocks) == 3
+    for block in json_blocks:
+        json.loads(block)
+    assert text.rstrip("\n").endswith("```")
 
 
 def test_the_main_sonarr_can_be_named():
