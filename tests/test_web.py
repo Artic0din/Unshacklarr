@@ -122,7 +122,7 @@ def test_testing_a_local_unshackle_command_leaves_the_shared_connection_alone(tm
         return [{"tag": "EXAMPLE"}, {"tag": "ALL4"}]
 
     monkeypatch.setattr(backend.Unshackle, "services", services)
-    monkeypatch.setattr(backend.Unshackle, "stop", lambda self: stopped.append(self))
+    monkeypatch.setattr(backend.Unshackle, "close", lambda self: stopped.append(self))
 
     assert web.check_unshackle({"unshackle_mode": "local", "unshackle_command": "/edited/unshackle"}) == 1
 
