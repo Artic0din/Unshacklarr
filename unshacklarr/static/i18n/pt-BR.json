@@ -2504,8 +2504,8 @@
  "Not monitored in {0}": "Não monitorada no {0}",
  "Nothing downloads by itself: monitor it there.": "Nada é baixado sozinho: monitore-a lá.",
  "Enter a profile name.": "Digite um nome de perfil.",
- "{0} refused the API key. Copy it again from Sonarr's Settings › General, then try again.": "O {0} recusou a chave de API. Copie-a novamente em Settings › General do Sonarr e tente novamente.",
- "{0} answered with an error. Check its address and Sonarr's log, then try again. ({1})": "O {0} respondeu com um erro. Verifique o endereço e o log do Sonarr, depois tente novamente. ({1})",
+ "{0} refused the API key. Copy it again from Sonarr's Settings › General, then try again.": "{0} recusou a chave de API. Copie-a novamente em Settings › General do Sonarr e tente novamente.",
+ "{0} answered with an error. Check its address and Sonarr's log, then try again. ({1})": "{0} respondeu com um erro. Verifique o endereço e o log do Sonarr, depois tente novamente. ({1})",
  "{0} answers with errors": "{0} responde com erros",
  "Not connected": "Não conectado",
  "{0}: failing": "{0}: falhando"

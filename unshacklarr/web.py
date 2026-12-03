@@ -58,12 +58,18 @@ ALREADY_SET_UP = "DownStream is already set up. Sign in instead."
 WRONG_SETUP_CODE = "Wrong setup code. Find it in DownStream's startup log (docker logs downstream)."
 
 
+class SonarrProtocolError(ValueError):
+    """Sonarr answered, but not with the Sonarr 5 API payload expected."""
+
+
 def sonarr_answered(error: Exception) -> bool:
-    """Whether Sonarr, or whatever is at its address, answered: an error status, a reply that is not JSON, or
-    sonarr_status's missing /api/v5. Not a connection failure, a timeout, nor an address requests refuses (a ValueError too)."""
+    """Whether Sonarr, or whatever is at its address, answered: an error status, an unreadable or non-JSON HTTP reply,
+    or sonarr_status's missing /api/v5. Not a connection failure, timeout, bad URL, or invalid header before sending."""
     if isinstance(error, requests.RequestException):
-        return error.response is not None or isinstance(error, requests.JSONDecodeError)
-    return isinstance(error, ValueError)
+        return error.response is not None or isinstance(
+            error, (requests.JSONDecodeError, requests.exceptions.ContentDecodingError)
+        )
+    return isinstance(error, (SonarrProtocolError, json.JSONDecodeError))
 
 
 def sonarr_failure(error: Exception, name: str = "") -> str:
@@ -4942,7 +4948,7 @@ async def episodes(request):
     try:  # each episode with its file in one answer, not the files asked apart
         eps = await asyncio.to_thread(on_sonarr, inst, sonarr_sync.sonarr_get, "episode", seriesId=series_id, includeSubresources="episodeFile")
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_failure(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e, inst["name"] if inst else ""))
     return web.json_response([
         {**{k: e.get(k) for k in ("id", "seasonNumber", "episodeNumber", "title", "airDateUtc", "hasFile", "monitored")},
          "file": file_summary(e["episodeFile"]) if e.get("hasFile") and e.get("episodeFile") else None}
@@ -5909,6 +5915,7 @@ async def probe(request):
     if not show.get("service") or not show.get("title"):
         raise web.HTTPBadRequest(text="Pick a service and its URL first")
     show = {**show, "season_map": {int(k): int(v) for k, v in (show.get("season_map") or {}).items()}}
+    inst = None
     try:
         inst = sonarr_named(str(body.get("sonarr") or ""))  # a series in another Sonarr only: its episodes there
         found = await asyncio.to_thread(on_sonarr, inst, probe_series, show, int(body.get("seriesId") or 0), str(body.get("title") or ""), True)
@@ -5926,7 +5933,7 @@ async def probe(request):
     except UnshackleError as e:
         raise web.HTTPBadGateway(text=no_credentials(e))
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_failure(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e, inst["name"] if inst else ""))
 
 
 async def release_seen(request):
@@ -7294,7 +7301,7 @@ async def missing(request):
     try:
         items = await asyncio.to_thread(on_sonarr, inst, missing_of_managed, int(days) if days else None)
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_failure(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e, inst["name"] if inst else ""))
     return web.json_response({"items": items})
 
 
@@ -8158,6 +8165,7 @@ async def v1_start_download(request):
         if not (read_config()["series"].get(tvdb) or {}).get("service"):
             raise web.HTTPNotFound(text=f"DownStream downloads no series with TVDB id {tvdb}: set it up on its page first")
         names = [f"S{int(m[1]):02}E{int(m[2]):02}" for m in (re.fullmatch(r"S(\d+)E(\d+)", x) for x in names)]
+        failed_sonarr = ""
         try:
             if by_service:  # the service's codes, as the main Sonarr numbers them (its listing holds the main one's ids)
                 found, missing = await asyncio.to_thread(sonarr_codes_of_service, tvdb, names)
@@ -8165,9 +8173,10 @@ async def v1_start_download(request):
                     svc = (read_config()["series"].get(tvdb) or {}).get("service") or "the service"
                     raise web.HTTPNotFound(text=f"No episode of Sonarr is {svc}'s {', '.join(missing)} for this series")
                 names = [found[x] for x in names]
+            failed_sonarr = inst["name"] if inst else ""
             ids = await asyncio.to_thread(on_sonarr, inst, episode_ids_of, tvdb, names)
         except requests.RequestException as e:
-            raise web.HTTPBadGateway(text=sonarr_failure(e))
+            raise web.HTTPBadGateway(text=sonarr_failure(e, failed_sonarr))
     if not ids or not isinstance(ids, list) or not all(type(i) is int and i > 0 for i in ids):
         raise web.HTTPBadRequest(text='Give "episodeIds", or "tvdbId" and "episodes" such as ["S01E02"]')
     if len(ids) > 100:
@@ -8419,9 +8428,12 @@ async def logout(request):
 def sonarr_status(url: str, key: str) -> str:
     r = requests.get(f"{url.rstrip('/')}/{sonarr_sync.SONARR_API}/system/status", headers={"X-Api-Key": key}, timeout=10)
     if r.status_code == 404:
-        raise ValueError("Sonarr has no /api/v5 at this address: check its URL base, or update it to Sonarr 5")
+        raise SonarrProtocolError("Sonarr has no /api/v5 at this address: check its URL base, or update it to Sonarr 5")
     r.raise_for_status()
-    return r.json().get("version", "?")
+    body = r.json()
+    if not isinstance(body, dict):
+        raise SonarrProtocolError("Sonarr returned an unexpected JSON reply")
+    return body.get("version", "?")
 
 
 def stored_key_for(url: str, what: str = "sonarr") -> str:

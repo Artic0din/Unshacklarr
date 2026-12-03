@@ -9871,6 +9871,59 @@ def test_a_refusing_sonarr_is_notified_once_without_being_called_unreachable(tmp
 
 
 @responses.activate
+def test_sonarr_classifier_handles_bad_gzip_non_dict_json_unicode_key_and_named_routes(tmp_path, monkeypatch):
+    import asyncio
+    from aiohttp.test_utils import TestClient, TestServer
+    monkeypatch.setenv("SONARR_URL", "http://sonarr:8989")
+    web = reloaded_web(tmp_path, monkeypatch)
+    cfg = web.read_config()
+    cfg = {**cfg, "auth": {"password": web.hash_password("password1"), "secret": "s1"},
+           "settings": {**cfg.get("settings", {}), "sonarrs": [{"name": "cinema", "url": "http://cinema:8989", "api_key": "k"}]},
+           "series": {7: {"service": "TEST", "title": "https://example.com/show"}}}
+    web.write_config(cfg)
+    web.sonarr_sync.apply_settings(web.sonarr_sync.load_settings(cfg))
+    monkeypatch.setattr(web, "list_titles", lambda show: [])
+
+    # Malformed gzip (ContentDecodingError with response=None) and 200 non-dict JSON are answered errors
+    assert web.sonarr_answered(requests.exceptions.ContentDecodingError("bad gzip")) is True
+    assert "answered with an error" in web.sonarr_failure(requests.exceptions.ContentDecodingError("bad gzip"))
+    for payload in ("null", "[]"):
+        responses.reset()
+        responses.get("http://sonarr:8989/api/v5/system/status", body=payload, content_type="application/json")
+        state = web.sonarr_health()
+        assert state["ok"] is False and state["answered"] is True and "answered with an error" in state["error"]
+
+    # UnicodeEncodeError before sending (e.g. zero-width space in API key) is NOT an answer from Sonarr
+    unicode_err = UnicodeEncodeError("latin-1", "\u200b", 0, 1, "ordinal not in range")
+    assert web.sonarr_answered(unicode_err) is False
+    assert "Can't reach Sonarr" in web.sonarr_failure(unicode_err)
+
+    # Named Sonarr (?sonarr=cinema) returning 401 names "Sonarr cinema" across episodes, missing, probe, and v1 download
+    responses.get("http://cinema:8989/api/v5/episode", status=401)
+    responses.get("http://cinema:8989/api/v5/series", status=401)
+    responses.get("http://cinema:8989/api/v5/wanted/missing", status=401)
+
+    async def go():
+        async with TestClient(TestServer(web.app)) as client:
+            page = {"X-Unshackle": "1"}
+            await client.post("/api/login", json={"password": "password1"}, headers=page)
+            api_key = (await (await client.post("/api/api-key/new", json={"password": "password1"}, headers=page)).json())["key"]
+            r_ep = await client.get("/api/series/1/episodes?sonarr=cinema")
+            r_miss = await client.get("/api/missing?sonarr=cinema")
+            r_probe = await client.post("/api/probe", json={"show": {"service": "TEST", "title": "https://example.com/show"}, "seriesId": 1, "sonarr": "cinema"}, headers=page)
+            r_v1 = await client.post("/api/v1/downloads", json={"tvdbId": 7, "episodes": ["S01E01"], "sonarr": "cinema"}, headers={"X-Api-Key": api_key})
+            return (
+                (r_ep.status, await r_ep.text()),
+                (r_miss.status, await r_miss.text()),
+                (r_probe.status, await r_probe.text()),
+                (r_v1.status, await r_v1.text()),
+            )
+
+    for status, text in asyncio.run(go()):
+        assert status == 502 and "Sonarr cinema refused the API key" in text, (status, text)
+
+
+@responses.activate
 def test_a_languages_check_against_a_sonarr_without_api_v5_says_so_at_once(tmp_path, monkeypatch):
     # the scan runs out of sight: a Sonarr address with no /api/v5 must fail the click, not leave "Not checked yet"
     import asyncio

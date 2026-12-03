@@ -16,7 +16,10 @@ const fn = src.match(/function paintLights\b[\s\S]*?\n}\n/)[0];
 const light = () => ({ dataset: {}, title: "", dot: { className: "" }, small: { textContent: "" },
   querySelector(sel) { return sel === ".dot" ? this.dot : this.small; } });
 const lights = { unshackle: light(), sonarr: light() };
-const ctx = { document: { querySelector: (sel) => lights[sel.match(/data-health=(\w+)/)[1]] } };
+const ctx = {
+  document: { querySelector: (sel) => lights[sel.match(/data-health=(\w+)/)[1]] },
+  trWith: (t, ...fill) => t.replace(/\{(\d+)\}/g, (_, i) => fill[i]),
+};
 vm.createContext(ctx);
 vm.runInContext(fn, ctx);
 ctx.paintLights(JSON.parse(process.argv[2]));
@@ -62,6 +65,28 @@ def test_a_sonarr_that_answered_with_an_error_is_failing_not_unreachable():
     # still down, as the layout knows it; only the words change, and only for an answer
     assert shown == {"unshackle": ["down", "dot down", "Unreachable", "Unshackle: unreachable", "unshackle serve is unreachable"],
                      "sonarr": ["down", "dot down", "Failing", "Sonarr: failing", refused]}
+
+    if shutil.which("node"):
+        translated = subprocess.run(["node", "-e", r"""
+const fs = require("fs"), vm = require("vm");
+const core = fs.readFileSync(process.argv[1], "utf8");
+const schedule = fs.readFileSync(process.argv[2], "utf8");
+const fr = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const light = () => ({ dataset: {}, title: "", dot: { className: "" }, small: { textContent: "" },
+  querySelector(sel) { return sel === ".dot" ? this.dot : this.small; } });
+const lights = { unshackle: light(), sonarr: light() };
+const ctx = {
+  document: { querySelector: (sel) => lights[sel.match(/data-health=(\w+)/)[1]] },
+  STRINGS: fr,
+  tr: (s) => fr[s] ?? s,
+};
+vm.createContext(ctx);
+vm.runInContext(core.match(/^const trWith = .*$/m)[0] + "\n" + schedule.match(/function paintLights\b[\s\S]*?\n}\n/)[0], ctx);
+ctx.paintLights({ unshackle: { ok: false }, sonarr: { ok: false, answered: true, error: "err" } });
+console.log(JSON.stringify([lights.sonarr.ariaLabel, lights.unshackle.ariaLabel]));
+""", "--", str(JS / "core.js"), str(JS / "schedule.js"), str(JS.parent / "i18n" / "fr.json")], capture_output=True, text=True)
+        assert translated.returncode == 0, translated.stderr
+        assert json.loads(translated.stdout) == ["Sonarr : en échec", "Unshackle : injoignable"]
 
 
 def test_the_sonarr_settings_state_does_not_call_an_answer_unreachable():
