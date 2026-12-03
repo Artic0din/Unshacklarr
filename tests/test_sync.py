@@ -6786,6 +6786,18 @@ def test_the_series_own_profile_and_proxy_win_over_unshackle_yaml(tmp_path, monk
     show_restore_no_proxy = {"service": "MLT", "options": {"--proxy": ""}}
     assert sync.sign_in_params(show_restore_no_proxy, cfg_restore_no_proxy, backend) == {"no_proxy": True}
 
+    # YAML global/service proxy precedence survives until DownStream overrides are applied, and truthy string flags convert
+    monkeypatch.setattr(backend, "dl_config", lambda: {"proxy": "http://yaml-global:8080", "MLT": {"no_proxy": True}})
+    assert sync.sign_in_params({"service": "MLT", "options": {"--no-proxy": False}}, {}, backend) == {"proxy": "http://yaml-global:8080"}
+    monkeypatch.setattr(backend, "dl_config", lambda: {"no_proxy": True, "MLT": {"proxy": "http://yaml-svc:8080"}})
+    assert sync.sign_in_params({"service": "MLT", "options": {"--proxy": ""}}, {}, backend) == {"no_proxy": True}
+    monkeypatch.setattr(backend, "dl_config", lambda: {})
+    assert sync.sign_in_params(
+        {"service": "MLT", "options": {"--no-proxy": "yes"}},
+        {"service_defaults": {"MLT": {"options": {"--proxy": "http://svc-proxy:8080"}}}},
+        backend,
+    ) == {"no_proxy": True}
+
     backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://serve.test", "unshackle_api_key": "k" * 32})
     class EmptyConfigResp:
         is_redirect = False

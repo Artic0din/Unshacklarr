@@ -3685,53 +3685,73 @@ def sign_in_params(show: dict, config: dict, backend: Unshackle) -> dict:
         dl_config = {}
     except (requests.RequestException, ValueError, KeyError):
         dl_config = {}
-    defaults = options.from_dl_config(dl_config, show["service"])
-    params = {k: v for k, v in defaults.items() if k in ("profile", "proxy", "no_proxy")}
-    if "proxy" in params and _drop_yaml_proxy(params["proxy"]):
-        params.pop("proxy", None)
-    svc_cfg = dl_config.get(show["service"])
-    if isinstance(svc_cfg, dict) and params.get("no_proxy") and svc_cfg.get("proxy") and not svc_cfg.get("no_proxy"):
-        params.pop("no_proxy", None)
-    if params.get("no_proxy"):
-        params.pop("proxy", None)
     specs = options.dl_specs()
     by_flag = {s["flag"]: s.get("name") or options.name_of(s["flag"]) for s in specs} | {
         s["short"]: s.get("name") or options.name_of(s["flag"]) for s in specs if s.get("short")
     }
     wanted = ("profile", "proxy", "no_proxy", "remote", "server")
-    service_opts = ((config.get("service_defaults") or {}).get(show["service"]) or {}).get("options") or {}
-    merged_by_name: dict[str, tuple[str, object]] = {}
+    yaml_wanted = ("profile", "proxy", "no_proxy")
+    yaml_global_raw = {k: v for k, v in dl_config.items() if not isinstance(v, dict)}
+    yaml_service_raw = dl_config.get(show["service"]) if isinstance(dl_config.get(show["service"]), dict) else {}
+    params: dict[str, object] = {}
     proxy_winner: str | None = None
-    for layer in (config.get("defaults") or {}, service_opts, show.get("options") or {}):
-        if not isinstance(layer, dict):
-            continue
+    for raw in (yaml_global_raw, yaml_service_raw):
+        converted = {k: v for k, v in options.from_dl_config(raw, "").items() if k in yaml_wanted}
+        layer_no_proxy = bool(converted.get("no_proxy"))
         layer_proxy = False
-        layer_no_proxy = False
-        for flag, value in layer.items():
-            name = by_flag.get(flag) or options.name_of(flag)
-            if name not in wanted:
+        for k in yaml_wanted:
+            if k in raw and raw[k] in (None, False, ""):
+                params.pop(k, None)
                 continue
-            merged_by_name[name] = (flag, value)
-            if name == "proxy" and value not in (None, False, ""):
+            if k not in converted:
+                continue
+            if k == "proxy":
+                if _drop_yaml_proxy(converted[k]):
+                    params.pop("proxy", None)
+                    continue
+                if layer_no_proxy:
+                    continue
                 layer_proxy = True
-            elif name == "no_proxy" and value is True:
-                layer_no_proxy = True
+            elif k == "no_proxy" and not converted[k]:
+                params.pop("no_proxy", None)
+                continue
+            params[k] = converted[k]
         if layer_no_proxy:
             proxy_winner = "no_proxy"
         elif layer_proxy:
             proxy_winner = "proxy"
-    merged_flags: dict[str, object] = {}
-    for name, (flag, value) in merged_by_name.items():
-        if value in (None, False, ""):
-            params.pop(name, None)
-        else:
-            merged_flags[flag] = value
-    own = options.to_params(merged_flags, specs)
-    for k in wanted:
-        if k in own:
-            params[k] = own[k]
+    service_opts = ((config.get("service_defaults") or {}).get(show["service"]) or {}).get("options") or {}
+    for layer in (config.get("defaults") or {}, service_opts, show.get("options") or {}):
+        if not isinstance(layer, dict):
+            continue
+        layer_by_name: dict[str, tuple[str, object]] = {}
+        for flag, value in layer.items():
+            name = by_flag.get(flag) or options.name_of(flag)
+            if name in wanted:
+                layer_by_name[name] = (flag, value)
+        layer_flags: dict[str, object] = {}
+        for name, (flag, value) in layer_by_name.items():
+            if value in (None, False, ""):
+                params.pop(name, None)
+            else:
+                layer_flags[flag] = value
+        converted = options.to_params(layer_flags, specs)
+        layer_no_proxy = bool(converted.get("no_proxy"))
+        layer_proxy = False
+        for k in wanted:
+            if k not in converted:
+                continue
+            if k == "proxy" and layer_no_proxy:
+                continue
+            params[k] = converted[k]
+            if k == "proxy" and converted[k]:
+                layer_proxy = True
+        if layer_no_proxy:
+            proxy_winner = "no_proxy"
+        elif layer_proxy:
+            proxy_winner = "proxy"
     if params.get("no_proxy") and "proxy" in params:
-        if proxy_winner == "proxy" and "proxy" in own:
+        if proxy_winner == "proxy":
             params.pop("no_proxy", None)
         else:
             params.pop("proxy", None)
