@@ -7314,7 +7314,7 @@ def mask_passwords(text: str) -> str:
 
 
 def scrubbed(text: str, hosts: set[str] = frozenset()) -> str:
-    text = mask_passwords(text)
+    text = no_credentials(mask_passwords(text))  # mask_passwords first, while a password that took a ? or # can still be seen
     text = SECRET_LIKE[0][0].sub(SECRET_LIKE[0][1], text)  # URL queries first: an address in a URL's path takes its "//"
     text = SECRET_LIKE[-1][0].sub(SECRET_LIKE[-1][1], text)  # then e-mail addresses: masking their domain would leave the name
     for host in sorted(hosts, key=len, reverse=True):  # before the token rule: a long host label would hide the rest
