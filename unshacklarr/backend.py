@@ -378,14 +378,16 @@ class Unshackle:
         self._remote: tuple[float, list] = (0.0, [])
         self._config: tuple[float, dict] = (0.0, {})
         self._down: dict[str, tuple[float, UnshackleError]] = {}
+        self._cache_lock = threading.Lock()
         self.proxy_refused = ""  # when serve last refused its proxies to this key (Unshackle 6, no server_proxy)
 
     def configure(self, settings: dict) -> None:
         self.settings = settings
         self._services = (0.0, [])
         self._remote = (0.0, [])
-        self._config = (0.0, {})
-        self._down = {}
+        with self._cache_lock:
+            self._config = (0.0, {})
+            self._down = {}
         self.local.failed = None  # settings or unshackle.yaml changed: a start is worth another try
 
     def cached_get(self, path: str, *, cache_404: bool = False) -> dict:
@@ -587,15 +589,18 @@ class Unshackle:
 
     def config(self) -> dict:
         """Its unshackle.yaml (secrets redacted), kept 10 minutes."""
-        fetched, config = self._config
-        if not fetched or time.monotonic() - fetched > 600:
+        with self._cache_lock:
+            fetched, config = self._config
             down = self._down
+        if not fetched or time.monotonic() - fetched > 600:
             payload = self.cached_get("/api/config", cache_404=True)
             if not isinstance(payload, dict) or not isinstance(payload.get("config"), dict):
                 return {}
             config = payload["config"]
-            if self._down is down:
-                self._config = (time.monotonic(), config)
+            now = time.monotonic()
+            with self._cache_lock:
+                if self._down is down:
+                    self._config = (now, config)
         return config
 
     def relayed(self, payload: dict) -> dict:

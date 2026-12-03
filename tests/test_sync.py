@@ -6863,6 +6863,23 @@ def test_the_series_own_profile_and_proxy_win_over_unshackle_yaml(tmp_path, monk
     assert fresh_backend.config() == {"dl": {"profile": "old-server"}}
     assert fresh_backend._config[1] == {"dl": {"profile": "new-server"}}
 
+    # Even if configure() interleaves during time.monotonic() right before the cache write, the lock blocks stale writes
+    fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://old2.test", "unshackle_api_key": "k" * 32})
+    monkeypatch.setattr(fresh_backend, "cached_get", lambda path, **kw: {"config": {"dl": {"profile": "old2"}}})
+    from unshacklarr import backend as backend_mod
+    real_monotonic = backend_mod.time.monotonic
+    switched = [False]
+    def monotonic_interleaving():
+        if not switched[0]:
+            switched[0] = True
+            fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://new2.test", "unshackle_api_key": "k" * 32})
+            fresh_backend._config = (real_monotonic(), {"dl": {"profile": "new2"}})
+        return real_monotonic()
+    monkeypatch.setattr(backend_mod.time, "monotonic", monotonic_interleaving)
+    assert fresh_backend.config() == {"dl": {"profile": "old2"}}
+    assert fresh_backend._config[1] == {"dl": {"profile": "new2"}}
+    monkeypatch.setattr(backend_mod.time, "monotonic", real_monotonic)
+
     # Non-dict dl section in /api/config falls back cleanly to DownStream options instead of crashing
     fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://list.test", "unshackle_api_key": "k" * 32})
     monkeypatch.setattr(fresh_backend, "cached_get", lambda path, **kw: {"config": {"dl": ["bad"]}})
