@@ -7094,6 +7094,34 @@ def test_a_spelled_out_part_number_counts_as_the_digit():
     assert last_number("fallen women") is None and same_title("fallen women", "fallen woman")
 
 
+def test_a_roman_part_number_counts_as_the_digit():
+    from unshacklarr.web import last_number, plain_title, same_title
+    assert not same_title(plain_title("The Ambush Part II"), plain_title("The Ambush Part I"))
+    two = [plain_title(t) for t in ("The Ambush Part II", "The Ambush Pt II", "The Ambush Pt. 2", "The Ambush Part Two", "The Ambush Part 2", "The Ambush (2)")]
+    one = [plain_title(t) for t in ("The Ambush Part I", "The Ambush Pt I", "The Ambush Pt. 1", "The Ambush Part One", "The Ambush Part 1", "The Ambush (1)")]
+    assert all(same_title(a, b) for a in two for b in two)
+    assert not any(same_title(a, b) for a in two for b in one)
+    numerals = "I II III IV V VI VII VIII IX X XI XII XIII XIV XV XVI XVII XVIII XIX XX".split()
+    assert [last_number(plain_title(f"The Finale Part {n}")) for n in numerals] == list(range(1, 21))
+    assert plain_title("No Way Out, Part II: The Evilution of Frank") == plain_title("No Way Out, Part 2: The Evilution of Frank")
+    # a roman-looking word after anything but "part" stays a word
+    assert plain_title("Malcolm X") == "malcolm x" and last_number(plain_title("Who Am I")) is None
+
+
+def test_roman_part_numbers_find_their_own_episode():
+    from unshacklarr.web import match_by_title
+    # Binge's "Pt I" and "Pt II" (TVDB 324846 S04E17 and S04E18) and Paramount+'s "No Way Out, Part II: …" (TVDB 75710
+    # S02E23) were matched to nothing; the titles here are made up in their shapes
+    sonarr = [{"id": 1, "seasonNumber": 0, "episodeNumber": 1, "title": "The Reckoning (1)", "airDate": "2026-03-01"},
+              {"id": 2, "seasonNumber": 0, "episodeNumber": 2, "title": "The Reckoning (2)", "airDate": "2026-03-08"},
+              {"id": 3, "seasonNumber": 2, "episodeNumber": 22, "title": "No Way Out (1)", "airDate": "2007-05-16"},
+              {"id": 4, "seasonNumber": 2, "episodeNumber": 23, "title": "No Way Out (2)", "airDate": "2007-05-23"}]
+    service = [{"season": 4, "number": 17, "name": "The Reckoning Pt I"}, {"season": 4, "number": 18, "name": "The Reckoning Pt II"},
+               {"season": 2, "number": 23, "name": "No Way Out, Part II: The Evilution of Frank"}]
+    found = match_by_title(service, sonarr, [])
+    assert {k: m["episodeId"] for k, m in found.items()} == {"S04E17": 1, "S04E18": 2, "S02E23": 4}
+
+
 def test_the_library_folders_are_browsed_and_checked(tmp_path, monkeypatch):
     # Add audio track: folders listed (names only, no file), and a real file of Sonarr's looked for with the two roots
     from unshacklarr import web
