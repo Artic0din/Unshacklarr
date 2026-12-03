@@ -67,7 +67,7 @@ def sonarr_answered(error: Exception) -> bool:
     or sonarr_status's missing /api/v5. Not a connection failure, timeout, bad URL, or invalid header before sending."""
     if isinstance(error, requests.RequestException):
         return error.response is not None or isinstance(
-            error, (requests.JSONDecodeError, requests.exceptions.ContentDecodingError)
+            error, (requests.JSONDecodeError, requests.exceptions.ContentDecodingError, requests.exceptions.ChunkedEncodingError)
         )
     return isinstance(error, (SonarrProtocolError, json.JSONDecodeError))
 
@@ -79,7 +79,12 @@ def sonarr_failure(error: Exception, name: str = "") -> str:
     if not sonarr_answered(error):
         return f"Sonarr {name} is unreachable: {detail}" if name else (
             f"Can't reach Sonarr. Check its address in Settings › Connections › Sonarr and that Sonarr is running, then try again. ({detail})")
-    if isinstance(error, requests.HTTPError) and error.response.status_code == 401:
+    if (
+        isinstance(error, requests.HTTPError)
+        and error.response is not None
+        and error.response.status_code == 401
+        and not error.response.headers.get("WWW-Authenticate", "").strip()
+    ):
         return f"{who} refused the API key. Copy it again from Sonarr's Settings › General, then try again."
     return f"{who} answered with an error. Check its address and Sonarr's log, then try again. ({detail})"
 
@@ -6087,7 +6092,7 @@ def cdm_refusal(ids: list[int]) -> str:
     try:
         episodes = sonarr_sync.chosen_episodes(ids)
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_failure(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e, (sonarr_sync.instance() or {}).get("name", "")))
     pages = [sonarr_sync.season_page(show, ep["seasonNumber"]) for ep in episodes if (show := shows.get(ep["series"]["tvdbId"]))]
     return next((lacking[p["service"]] for p in pages  # a device named for the season's service needs no mapping
                  if p["service"] in lacking and not sonarr_sync.stacked(p, config)[0].get("--cdm")), "")

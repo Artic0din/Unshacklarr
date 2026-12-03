@@ -935,6 +935,7 @@ const box = {{
   S: {{ authentication: {{}} }}, document: {{ querySelector: () => button }},
   renderUnshackleStatus: (status) => renders.push(status), renderServices: () => services.push(1), renderSonarrState() {{}},
   renderUnshackleState() {{}}, paintServers() {{}}, paintSonarrs() {{}},
+  trWith: (s, ...v) => s.replace(/\\{{(\\d+)\\}}/g, (_, i) => v[i]),
 }};
 vm.createContext(box);
 vm.runInContext({json.dumps(details + chr(10) + render)}, box);
@@ -9926,9 +9927,17 @@ def test_sonarr_classifier_handles_bad_gzip_non_dict_json_unicode_key_and_named_
     web.sonarr_sync.apply_settings(web.sonarr_sync.load_settings(cfg))
     monkeypatch.setattr(web, "list_titles", lambda show: [])
 
-    # Malformed gzip (ContentDecodingError with response=None) and 200 non-dict JSON are answered errors
-    assert web.sonarr_answered(requests.exceptions.ContentDecodingError("bad gzip")) is True
-    assert "answered with an error" in web.sonarr_failure(requests.exceptions.ContentDecodingError("bad gzip"))
+    # Malformed gzip (ContentDecodingError) and truncated response (ChunkedEncodingError) with response=None are answered errors
+    for err in (requests.exceptions.ContentDecodingError("bad gzip"), requests.exceptions.ChunkedEncodingError("truncated")):
+        assert web.sonarr_answered(err) is True
+        assert "answered with an error" in web.sonarr_failure(err)
+    # 401 with WWW-Authenticate comes from a proxy authentication layer, not Sonarr refusing its API key
+    proxy_401 = requests.Response()
+    proxy_401.status_code = 401
+    proxy_401.headers["WWW-Authenticate"] = 'Basic realm="proxy"'
+    proxy_err = requests.HTTPError("401 Client Error", response=proxy_401)
+    assert web.sonarr_answered(proxy_err) is True
+    assert "answered with an error" in web.sonarr_failure(proxy_err) and "refused the API key" not in web.sonarr_failure(proxy_err)
     for payload in ("null", "[]"):
         responses.reset()
         responses.get("http://sonarr:8989/api/v5/system/status", body=payload, content_type="application/json")
@@ -9940,8 +9949,10 @@ def test_sonarr_classifier_handles_bad_gzip_non_dict_json_unicode_key_and_named_
     assert web.sonarr_answered(unicode_err) is False
     assert "Can't reach Sonarr" in web.sonarr_failure(unicode_err)
 
-    # Named Sonarr (?sonarr=cinema) returning 401 names "Sonarr cinema" across episodes, missing, probe, and v1 download
+    # Named Sonarr (?sonarr=cinema) returning 401 names "Sonarr cinema" across episodes, missing, probe, v1 download, and CDM check
+    monkeypatch.setattr(web.sonarr_sync, "no_cdm", lambda svc, cfg: "No CDM configured")
     responses.get("http://cinema:8989/api/v5/episode", status=401)
+    responses.get("http://cinema:8989/api/v5/episode/1", status=401)
     responses.get("http://cinema:8989/api/v5/series", status=401)
     responses.get("http://cinema:8989/api/v5/wanted/missing", status=401)
 
@@ -9954,11 +9965,13 @@ def test_sonarr_classifier_handles_bad_gzip_non_dict_json_unicode_key_and_named_
             r_miss = await client.get("/api/missing?sonarr=cinema")
             r_probe = await client.post("/api/probe", json={"show": {"service": "TEST", "title": "https://example.com/show"}, "seriesId": 1, "sonarr": "cinema"}, headers=page)
             r_v1 = await client.post("/api/v1/downloads", json={"tvdbId": 7, "episodes": ["S01E01"], "sonarr": "cinema"}, headers={"X-Api-Key": api_key})
+            r_cdm = await client.post("/api/v1/downloads", json={"episodeIds": [1], "sonarr": "cinema"}, headers={"X-Api-Key": api_key})
             return (
                 (r_ep.status, await r_ep.text()),
                 (r_miss.status, await r_miss.text()),
                 (r_probe.status, await r_probe.text()),
                 (r_v1.status, await r_v1.text()),
+                (r_cdm.status, await r_cdm.text()),
             )
 
     for status, text in asyncio.run(go()):
