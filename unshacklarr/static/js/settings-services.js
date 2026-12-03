@@ -179,14 +179,14 @@ function renderUnshackleStatus(st) {
         title: t.installed ? `${t.name} ${t.version || ""}`.trim() : `${t.name} is missing${t.required ? "" : " (optional)"}` },
         icon(t.installed ? "check" : "x", "inl"), t.name))))] : []));
 }
-async function loadUnshackleStatus() {
-  if (!unshackleDrawn && !$("#u-status > .loading")) $("#u-status").replaceChildren(loading("Checking Unshackle…"));
+async function loadUnshackleStatus(replaceLoading = false) {
+  if (replaceLoading || (!unshackleDrawn && !$("#u-status > .loading"))) $("#u-status").replaceChildren(loading("Checking Unshackle…"));
   await refreshHealth(true);
 }
 async function restartUnshackle() {
   $("#u-status").replaceChildren(loading("Restarting Unshackle…"));
   try { renderUnshackleStatus(await api("/api/unshackle/restart", { method: "POST", wait: 120 })); toast("Unshackle restarted"); }
-  catch (e) { toast(e.message, true); loadUnshackleStatus(); }
+  catch (e) { toast(e.message, true); await loadUnshackleStatus(true); }
 }
 async function showServeLog() {
   let log;

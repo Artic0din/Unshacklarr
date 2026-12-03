@@ -60,33 +60,80 @@ def test_a_loading_region_keeps_grey_rows_as_tall_as_what_comes(selector, least)
 
 
 def test_failed_lists_keep_their_place_and_unshackle_restart_does_not_reopen_skeleton():
-    """503 errors keep the list container height steady; returning to Connections or restarting Unshackle does not bring back the 16rem skeleton."""
+    """503 errors keep the list container height steady at the top; returning to Connections or restarting Unshackle does not bring back the 16rem skeleton, and failed restart/full health checks clear loading."""
     for region in ("#sv-list", "#cdm-list"):
-        assert any("min-height: 40rem" in body for body in rules(f"{region}:has(> .failed)"))
+        decls = rules(f"{region}:has(> .failed)")
+        assert any("min-height: 40rem" in body and "align-content: start" in body and "align-items: start" in body for body in decls)
     assert not rules("#u-status > .loading::after")
     result = node(r"""
 const src = fs.readFileSync(process.argv[1], "utf8");
-const pick = (name) => src.match(new RegExp(`(?:async )?function ${name}\\b[\\s\\S]*?\\n}\\n`))[0];
+const sched = fs.readFileSync(process.argv[2], "utf8");
+const pick = (text, name) => text.match(new RegExp(`(?:async )?function ${name}\\b[\\s\\S]*?\\n}\\n`))[0];
 const writes = [];
-const uStatus = { replaceChildren: (...kids) => writes.push(kids) };
+let currentKind = "loading";
+const uStatus = { replaceChildren: (...kids) => { writes.push(kids); currentKind = kids[0]?.loading ? "loading" : kids[0]?.failed ? "failed" : "status"; } };
 const stub = { replaceChildren() {}, querySelector: () => null };
+const healthCalls = [];
+let failNextStatus = false;
 const ctx = {
   S: { config: { settings: {} } },
-  $: (sel) => (sel === "#u-status" ? uStatus : sel === "#u-status > .loading" ? null : stub),
+  CLEAR_CACHE_WHY: "",
+  document: { hidden: false },
+  $: (sel) => (sel === "#u-status" ? uStatus
+    : sel === "#u-status > .loading" ? (currentKind === "loading" ? {} : null)
+    : sel === "#u-status > .failed" ? (currentKind === "failed" ? {} : null)
+    : stub),
   el: (tag, props = {}, ...children) => ({ tag, ...props, children }),
   loading: (text) => ({ loading: text }),
-  refreshHealth: async () => {},
+  failed: (msg) => ({ failed: msg }),
+  toast() {},
+  showingSettings: () => false,
+  paintLights() {}, renderSonarrState() {}, renderUnshackleState() {}, paintServers() {}, paintSonarrs() {},
+  clearTimeout() {}, setTimeout: () => 0,
+  api: async (path) => {
+    healthCalls.push(path);
+    if (path === "/api/unshackle/restart") throw new Error("503 restart");
+    if (failNextStatus) throw new Error("503 status");
+    return { unshackle: { ok: true } };
+  },
 };
 vm.createContext(ctx);
-vm.runInContext(`let confirmingClear = false, unshackleDrawn = false;\n${pick("renderUnshackleStatus")}\n${pick("loadUnshackleStatus")}`, ctx);
+vm.runInContext(
+  `let confirmingClear = false, unshackleDrawn = false, healthTimer = null, unshackleDetails = null;\n` +
+  `${pick(src, "renderUnshackleStatus")}\n${pick(src, "loadUnshackleStatus")}\n${pick(src, "restartUnshackle")}\n` +
+  `${pick(sched, "refreshHealth")}\n${pick(sched, "renderHealth")}`,
+  ctx
+);
 (async () => {
+  // 1. Initial full health 503 clears skeleton to failed; subsequent routine health clears failed to live status.
+  failNextStatus = true;
+  await ctx.refreshHealth(true);
+  const afterInitial503 = currentKind;
+  failNextStatus = false;
+  await ctx.refreshHealth(false);
+  const afterRoutineRecovery = currentKind;
+
+  // 2. Returning to Connections after error does not replace status with loading.
   ctx.renderUnshackleStatus({ ok: false, error: "Can't reach unshackle serve" });
-  const afterError = writes.length;
+  const beforeReturn = writes.length;
   await ctx.loadUnshackleStatus();
-  console.log(JSON.stringify({ afterError, afterReturn: writes.length }));
+  const loadingOnReturn = writes.slice(beforeReturn).some((w) => w[0]?.loading);
+
+  // 3. Restart 503 switches from Restarting -> Checking -> failed on second 503.
+  const beforeRestart = writes.length;
+  failNextStatus = true;
+  await ctx.restartUnshackle();
+  const restartSequence = writes.slice(beforeRestart).map((w) => w[0]?.loading || w[0]?.failed || "status");
+
+  console.log(JSON.stringify({ afterInitial503, afterRoutineRecovery, loadingOnReturn, restartSequence }));
 })();
-""", str(JS / "settings-services.js"))
-    assert result == {"afterError": 1, "afterReturn": 1}
+""", str(JS / "settings-services.js"), str(JS / "schedule.js"))
+    assert result == {
+        "afterInitial503": "failed",
+        "afterRoutineRecovery": "status",
+        "loadingOnReturn": False,
+        "restartSequence": ["Restarting Unshackle…", "Checking Unshackle…", "503 status"],
+    }
 
 
 def test_services_growth_keeps_devices_anchored_when_deep_linked():

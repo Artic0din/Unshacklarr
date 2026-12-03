@@ -533,7 +533,12 @@ async function refreshBusy() {
 async function refreshHealth(full = false) {
   if (document.hidden && !full) { clearTimeout(healthTimer); healthTimer = setTimeout(refreshHealth, 60000); return; }  // out of sight
   const authentication = !full && (showingSettings("services") || showingSettings("unshackle"));
-  try { renderHealth(await api(`/api/status${full ? "?full=1" : authentication ? "?auth=1" : ""}`)); } catch { /* the lights keep their last state */ }
+  try { renderHealth(await api(`/api/status${full ? "?full=1" : authentication ? "?auth=1" : ""}`)); }
+  catch (e) {
+    if (full && typeof $ === "function" && $("#u-status > .loading")) {
+      $("#u-status").replaceChildren(failed(e.message, () => loadUnshackleStatus(true)));
+    }
+  }
   clearTimeout(healthTimer);  // after the await: calls that overlapped leave one loop, not one each
   healthTimer = setTimeout(refreshHealth, 60000);
 }
@@ -551,6 +556,7 @@ function renderHealth(h) {
     ...h.unshackle, ...(unshackleDetails.tools ? { tools: unshackleDetails.tools } : {}),
   };
   if (detailed || h.authentication && unshackleDetails) renderUnshackleStatus(unshackleDetails);  // down: its actions and why
+  else if (h.unshackle && typeof $ === "function" && $("#u-status > .failed")) renderUnshackleStatus(h.unshackle);
   if (h.authentication) renderServices();
   renderSonarrState(h.sonarr);
   renderUnshackleState(h.unshackle);
