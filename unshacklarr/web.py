@@ -3917,8 +3917,8 @@ async def stop_job(request):
     if not BATCH_ID.fullmatch(batch):
         raise web.HTTPBadRequest(text=UNKNOWN_JOB)
     await asyncio.to_thread(sonarr_sync.pause_job, batch, True)
-    for episode_id, card in list(sonarr_sync.waiting.items()):
-        if card.get("batch") == batch and (taken := await asyncio.to_thread(sonarr_sync.take_out, episode_id)):
+    for card_id, card in list(sonarr_sync.waiting.items()):
+        if card.get("batch") == batch and (taken := await asyncio.to_thread(sonarr_sync.take_out, card_id)):
             await asyncio.to_thread(sonarr_sync.cancel_queued, taken)
     cancelled = 0
     active_attempts: set[str] = set()
@@ -4043,11 +4043,11 @@ def unqueue_audio_question(episode_id: int) -> bool:
 
 
 async def unqueue(request):
-    """Take an episode out of its job's queue: it is skipped when its turn comes."""
-    episode_id = int(request.match_info["episode_id"])
-    card = await asyncio.to_thread(sonarr_sync.take_out, episode_id)
+    """Take an episode out of its job's queue: it is skipped when its turn comes. ?sonarr=: another Sonarr's episode."""
+    episode_id, sonarr = int(request.match_info["episode_id"]), request.query.get("sonarr", "")
+    card = await asyncio.to_thread(sonarr_sync.take_out, sonarr_sync.queued_id(sonarr, episode_id))
     if card is None:
-        if not await asyncio.to_thread(unqueue_audio_question, episode_id):
+        if sonarr or not await asyncio.to_thread(unqueue_audio_question, episode_id):  # audio questions are the main Sonarr's
             raise web.HTTPConflict(text="This episode has already started")
     else:
         await asyncio.to_thread(sonarr_sync.cancel_queued, card)
@@ -8196,8 +8196,8 @@ async def v1_start_download(request):
 
 async def v1_stop(request):
     """Stop a download: one running is cancelled, one still queued leaves the queue."""
-    if m := re.fullmatch(r"waiting-(\d+)", request.match_info["run_id"]):
-        card = await asyncio.to_thread(sonarr_sync.take_out, int(m[1]))
+    if re.fullmatch(r"waiting-(?:[0-9a-f]+-)?\d+", run_id := request.match_info["run_id"]):  # a queued card (queued_id)
+        card = await asyncio.to_thread(sonarr_sync.take_out, run_id)
         if card is None:
             raise web.HTTPConflict(text="This download has already started")
         await asyncio.to_thread(sonarr_sync.cancel_queued, card)

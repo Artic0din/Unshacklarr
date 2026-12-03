@@ -1443,7 +1443,9 @@ function cancelLocally(test) {
 }
 async function requeue(c) {
   const was = c.id;
-  runCards = runCards.map((x) => (x.id === was ? { ...x, id: `waiting-${c.episodeId}`, waiting: true, outcome: "running", ended: null, step: "queued" } : x));
+  // the id its queued card gets (queued_id): another Sonarr's name in hex before the episode
+  const sonarr = [...new TextEncoder().encode(c.instance || "")].map((b) => b.toString(16).padStart(2, "0")).join("");
+  runCards = runCards.map((x) => (x.id === was ? { ...x, id: `waiting-${sonarr ? `${sonarr}-` : ""}${c.episodeId}`, waiting: true, outcome: "running", ended: null, step: "queued" } : x));
   renderConsole();  // queued at once
   try {
     await api(`/api/queue/${c.episodeId}/add`, { method: "POST", body: JSON.stringify({ batch: c.batch, run: was }) });
@@ -1454,7 +1456,7 @@ async function requeue(c) {
 async function unqueue(c) {
   cancelLocally((x) => x.id === c.id);
   try {
-    await api(`/api/queue/${c.episodeId}/remove`, { method: "POST" });
+    await api(`/api/queue/${c.episodeId}/remove${c.instance ? `?sonarr=${encodeURIComponent(c.instance)}` : ""}`, { method: "POST" });
     toast(`${c.sxxeyy} cancelled`);
   } catch {
     toast(`${c.sxxeyy} had already started: stop it from its card`);

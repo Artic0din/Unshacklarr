@@ -9115,8 +9115,9 @@ def test_a_queued_episode_taken_out_is_never_handed_to_the_job_loop_as_well(tmp_
             turns[-1].join(0.3)
             return card
     batch = "20261116-120000-abcdef"
-    monkeypatch.setattr(sync, "waiting", Racy({n: {"batch": batch, "tvdbId": 1, "sxxeyy": f"S02E0{n - 200}"} for n in (205, 206, 207)}))
-    asyncio.run(web.unqueue(SimpleNamespace(match_info={"episode_id": "205"})))
+    monkeypatch.setattr(sync, "waiting", Racy({f"waiting-{n}": {"batch": batch, "tvdbId": 1, "sxxeyy": f"S02E0{n - 200}", "episodeId": n}
+                                               for n in (205, 206, 207)}))
+    asyncio.run(web.unqueue(SimpleNamespace(match_info={"episode_id": "205"}, query={})))
     asyncio.run(web.v1_stop(SimpleNamespace(match_info={"run_id": "waiting-206"})))
     asyncio.run(web.stop_job(SimpleNamespace(match_info={"batch": batch})))
     for t in turns:
@@ -10336,13 +10337,13 @@ def test_review_unqueue_does_store_work_off_the_event_loop(tmp_path, monkeypatch
     web = reloaded_web(tmp_path, monkeypatch)
     caller = threading.get_ident()
 
-    def take_out(episode_id):
+    def take_out(card_id):
         assert threading.get_ident() != caller
-        return {"episodeId": episode_id}
+        return {"id": card_id}
 
     monkeypatch.setattr(web.sonarr_sync, "take_out", take_out)
     monkeypatch.setattr(web.sonarr_sync, "cancel_queued", lambda card: None)
-    request = SimpleNamespace(match_info={"episode_id": "1"})
+    request = SimpleNamespace(match_info={"episode_id": "1"}, query={})
     assert asyncio.run(web.unqueue(request)).status == 200
 
 
