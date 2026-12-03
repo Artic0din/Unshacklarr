@@ -184,7 +184,9 @@ async function loadUnshackleStatus(replaceLoading = false) {
   await refreshHealth(true);
 }
 async function restartUnshackle() {
-  $("#u-status").replaceChildren(loading("Restarting Unshackle…"));
+  const box = loading("Restarting Unshackle…");
+  if (box?.dataset) box.dataset.restarting = "1";
+  $("#u-status").replaceChildren(box);
   try { renderUnshackleStatus(await api("/api/unshackle/restart", { method: "POST", wait: 120 })); toast("Unshackle restarted"); }
   catch (e) { toast(e.message, true); await loadUnshackleStatus(true); }
 }

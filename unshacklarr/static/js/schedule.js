@@ -533,10 +533,11 @@ async function refreshBusy() {
 async function refreshHealth(full = false) {
   if (document.hidden && !full) { clearTimeout(healthTimer); healthTimer = setTimeout(refreshHealth, 60000); return; }  // out of sight
   const authentication = !full && (showingSettings("services") || showingSettings("unshackle"));
+  const loadingEl = full && typeof $ === "function" ? $("#u-status > .loading:not([data-restarting])") : null;
   try { renderHealth(await api(`/api/status${full ? "?full=1" : authentication ? "?auth=1" : ""}`)); }
-  catch (e) {
-    if (full && typeof $ === "function" && $("#u-status > .loading")) {
-      $("#u-status").replaceChildren(failed(e.message, () => loadUnshackleStatus(true)));
+  catch {
+    if (loadingEl && (!("parentNode" in loadingEl) || loadingEl.parentNode === $("#u-status"))) {
+      $("#u-status").replaceChildren(failed("unshackle serve is unreachable", () => loadUnshackleStatus(true)));
     }
   }
   clearTimeout(healthTimer);  // after the await: calls that overlapped leave one loop, not one each
@@ -553,13 +554,19 @@ function renderHealth(h) {
     ...(!("tools" in h.unshackle) && unshackleDetails?.tools ? { tools: unshackleDetails.tools } : {}),
   };
   else if (h.unshackle && unshackleDetails) unshackleDetails = {
-    ...h.unshackle, ...(unshackleDetails.tools ? { tools: unshackleDetails.tools } : {}),
+    ...h.unshackle,
+    ...(unshackleDetails.tools ? { tools: unshackleDetails.tools } : {}),
+    ...(unshackleDetails.caps ? { caps: unshackleDetails.caps } : {}),
   };
   if (detailed || h.authentication && unshackleDetails) renderUnshackleStatus(unshackleDetails);  // down: its actions and why
   else if (h.unshackle && typeof $ === "function" && $("#u-status > .failed")) {
     unshackleDetails = { ...h.unshackle };
     renderUnshackleStatus(unshackleDetails);
-    if (typeof loadUnshackleStatus === "function" && showingSettings("unshackle") && !("tools" in h.unshackle)) loadUnshackleStatus();
+  }
+  if (h.unshackle?.ok && !unshackleDetails?.tools && typeof loadUnshackleStatus === "function"
+      && typeof showingSettings === "function" && showingSettings("unshackle")
+      && !(typeof $ === "function" && $("#u-status > .loading"))) {
+    loadUnshackleStatus();
   }
   if (h.authentication) renderServices();
   renderSonarrState(h.sonarr);

@@ -40,10 +40,29 @@ def test_a_loading_region_says_so_from_the_first_paint(region, script, loader):
     """Empty until its data came, then a line, then the list: everything under it moved twice."""
     found = re.search(rf'id="{region}"[^>]*>{LOADING}', PAGE)
     assert found, f"#{region} starts empty"
-    if script:  # the script's own loading line is the same one: its first draw moves nothing
+    if script:  # the script's own loading line is the same one, and does not replace an existing loading element
         source = (JS / script).read_text()
         body = source[source.index(loader):]
         assert f'loading("{found[1]}")' in body[:body.index("\n}\n")]
+        kept = node(r"""
+const src = fs.readFileSync(process.argv[1], "utf8");
+const fnName = process.argv[2], sel = process.argv[3];
+const pick = (name) => src.match(new RegExp(`(?:async )?function ${name}\\b[\\s\\S]*?\\n}\\n`))[0];
+let replaced = 0;
+const box = { replaceChildren() { replaced += 1; } };
+const ctx = {
+  $: (q) => (q === sel ? box : q === `${sel} > .loading` ? {} : null),
+  loading: (t) => ({ loading: t }), failed: (m) => ({ failed: m }),
+  S: { authentication: {}, serviceChecks: {} },
+  api: () => new Promise(() => {}), refreshHealth: () => new Promise(() => {}),
+  renderHealth() {}, renderServices() {},
+};
+vm.createContext(ctx);
+vm.runInContext(`let servicesDrawn = "", servicesCookies = null, unshackleDrawn = false;\n${pick(fnName)}`, ctx);
+ctx[fnName]();
+console.log(JSON.stringify(replaced));
+""", str(JS / script), loader.split()[-1].rstrip("("), f"#{region}")
+        assert kept == 0
 
 
 @pytest.mark.parametrize("selector, least", [
@@ -60,9 +79,9 @@ def test_a_loading_region_keeps_grey_rows_as_tall_as_what_comes(selector, least)
 
 
 def test_failed_lists_keep_their_place_and_unshackle_restart_does_not_reopen_skeleton():
-    """503 errors keep the list container height steady at the top; returning to Connections or restarting Unshackle does not bring back the 16rem skeleton, and failed restart/full health checks clear loading."""
+    """503/empty lists keep height steady at the top; Unshackle full-status recovery retries until tools render, preserves caps, and never lets a stale health 503 overwrite Restarting."""
     for region in ("#sv-list", "#cdm-list"):
-        decls = rules(f"{region}:has(> .failed)")
+        decls = rules(f"{region}:has(> :is(.failed, .muted))")
         assert any("min-height: 40rem" in body and "align-content: start" in body and "align-items: start" in body for body in decls)
     assert not rules("#u-status > .loading::after")
     result = node(r"""
@@ -70,34 +89,56 @@ const src = fs.readFileSync(process.argv[1], "utf8");
 const sched = fs.readFileSync(process.argv[2], "utf8");
 const pick = (text, name) => text.match(new RegExp(`(?:async )?function ${name}\\b[\\s\\S]*?\\n}\\n`))[0];
 const writes = [];
-let currentKind = "loading";
-const uStatus = { replaceChildren: (...kids) => { writes.push(kids); currentKind = kids[0]?.loading ? "loading" : kids[0]?.failed ? "failed" : "status"; } };
+let currentEl = { loading: "Checking Unshackle…", dataset: {}, parentNode: null };
+const uStatus = { replaceChildren: (...kids) => {
+  writes.push(kids);
+  if (currentEl) currentEl.parentNode = null;
+  currentEl = kids[0] || null;
+  if (currentEl) currentEl.parentNode = uStatus;
+} };
+currentEl.parentNode = uStatus;
 const stub = { replaceChildren() {}, querySelector: () => null };
 const healthCalls = [];
-let failNextStatus = false, statusReply = { unshackle: { ok: true }, authentication: {} };
+let failFullCount = 0, failRestart = false, statusReply = { unshackle: { ok: true }, authentication: {} };
+let rejectStaleFull;
 const ctx = {
   S: { config: { settings: {} } },
   CLEAR_CACHE_WHY: "",
   document: { hidden: false },
   $: (sel) => (sel === "#u-status" ? uStatus
-    : sel === "#u-status > .loading" ? (currentKind === "loading" ? {} : null)
-    : sel === "#u-status > .failed" ? (currentKind === "failed" ? {} : null)
+    : sel === "#u-status > .loading" ? (currentEl?.loading ? currentEl : null)
+    : sel === "#u-status > .loading:not([data-restarting])" ? (currentEl?.loading && !currentEl.dataset?.restarting ? currentEl : null)
+    : sel === "#u-status > .failed" ? (currentEl?.failed ? currentEl : null)
     : stub),
   el: (tag, props = {}, ...children) => ({ tag, ...props, children }),
   icon: () => "",
-  loading: (text) => ({ loading: text }),
-  failed: (msg) => ({ failed: msg }),
+  loading: (text) => ({ loading: text, dataset: {}, parentNode: null }),
+  failed: (msg) => ({ failed: msg, dataset: {}, parentNode: null }),
   svcName: (s) => s,
   trWith: (s, v) => s.replace("{0}", v),
   toast() {},
+  showServeLog() {},
   showingSettings: (name) => name === "unshackle",
   paintLights() {}, renderSonarrState() {}, renderUnshackleState() {}, paintServers() {}, paintSonarrs() {}, renderServices() {},
   clearTimeout() {}, setTimeout: () => 0,
   api: async (path) => {
     healthCalls.push(path);
-    if (path === "/api/unshackle/restart") throw new Error("503 restart");
-    if (failNextStatus) throw new Error("503 status");
-    if (path === "/api/status?full=1") return { ...statusReply, unshackle: { ...statusReply.unshackle, tools: [{ name: "ffmpeg", installed: true, required: true }] } };
+    if (path === "/api/unshackle/restart") {
+      if (failRestart) throw new Error("503 restart");
+      return { ok: true, tools: [{ name: "ffmpeg", installed: true, required: true }] };
+    }
+    if (path === "/api/status?full=1") {
+      if (rejectStaleFull === "hold") return new Promise((_, rej) => { rejectStaleFull = rej; });
+      if (failFullCount > 0) { failFullCount -= 1; throw new Error("secret://internal:9999/503"); }
+      return {
+        ...statusReply,
+        unshackle: {
+          ...statusReply.unshackle,
+          tools: [{ name: "ffmpeg", installed: true, required: true }],
+          caps: [{ name: "Dashboard", ok: true }],
+        },
+      };
+    }
     return statusReply;
   },
 };
@@ -109,43 +150,65 @@ vm.runInContext(
   ctx
 );
 (async () => {
-  // 1. Initial full health 503 clears skeleton to failed; subsequent routine health clears failed, keeps queue updating, and hydrates full details.
-  failNextStatus = true;
+  // 1. Initial full 503 uses fixed message (no leaked raw URL), first retry ALSO 503s, second routine poll retries full and hydrates tools+caps, third poll preserves caps!
+  failFullCount = 2;
   await ctx.refreshHealth(true);
-  const afterInitial503 = currentKind;
-  failNextStatus = false;
+  const initialError = currentEl?.failed;
   statusReply = { unshackle: { ok: true, jobs: [{ id: "1", title: "Ep 1", service: "TEST", status: "downloading", progress: 10 }] }, authentication: {} };
   await ctx.refreshHealth(false);
   await new Promise((r) => setTimeout(r, 0));
-  const afterRoutineRecovery = currentKind;
-  const writesAfterFirst = writes.length;
   statusReply = { unshackle: { ok: true, jobs: [{ id: "1", title: "Ep 1", service: "TEST", status: "downloading", progress: 50 }, { id: "2", title: "Ep 2", service: "TEST", status: "queued", progress: 0 }] }, authentication: {} };
   await ctx.refreshHealth(false);
-  const updatedOnSecondPoll = writes.length > writesAfterFirst && JSON.stringify(writes.at(-1)).includes("Ep 2");
-  const hydratedFull = healthCalls.filter((p) => p === "/api/status?full=1").length >= 2;
+  await new Promise((r) => setTimeout(r, 0));
+  const afterSecondPollJson = JSON.stringify(writes.at(-1));
+  await ctx.refreshHealth(false);
+  const afterThirdPollJson = JSON.stringify(writes.at(-1));
 
-  // 2. Returning to Connections after error does not replace status with loading.
-  ctx.renderUnshackleStatus({ ok: false, error: "Can't reach unshackle serve" });
-  const beforeReturn = writes.length;
-  await ctx.loadUnshackleStatus();
-  const loadingOnReturn = writes.slice(beforeReturn).some((w) => w[0]?.loading);
+  // 2. Intervening ok:false 200 clears alert, then ok:true routine poll hydrates tools+caps automatically.
+  vm.runInContext("unshackleDetails = null; unshackleDrawn = false;", ctx);
+  currentEl = { failed: "err", parentNode: uStatus };
+  statusReply = { unshackle: { ok: false, error: "down" }, authentication: {} };
+  await ctx.refreshHealth(false);
+  statusReply = { unshackle: { ok: true }, authentication: {} };
+  await ctx.refreshHealth(false);
+  await new Promise((r) => setTimeout(r, 0));
+  const recoveredFromDown = JSON.stringify(writes.at(-1)).includes("Tools: all 1 required ones found");
 
-  // 3. Restart 503 switches from Restarting -> Checking -> failed on second 503.
+  // 3. Stale full health failure does not overwrite active Restarting indicator.
+  currentEl = { loading: "Checking Unshackle…", dataset: {}, parentNode: uStatus };
+  rejectStaleFull = "hold";
+  const stale = ctx.refreshHealth(true);
+  failRestart = true;
+  const restartBox = ctx.loading("Restarting Unshackle…");
+  restartBox.dataset.restarting = "1";
+  uStatus.replaceChildren(restartBox);
+  rejectStaleFull(new Error("stale 503"));
+  await stale;
+  const keptRestarting = currentEl?.loading === "Restarting Unshackle…";
+
+  // 4. Restart 503 switches from Restarting -> Checking -> fixed failed alert on second 503.
   const beforeRestart = writes.length;
-  failNextStatus = true;
+  failFullCount = 1;
   await ctx.restartUnshackle();
   const restartSequence = writes.slice(beforeRestart).map((w) => w[0]?.loading || w[0]?.failed || "status");
 
-  console.log(JSON.stringify({ afterInitial503, afterRoutineRecovery, updatedOnSecondPoll, hydratedFull, loadingOnReturn, restartSequence }));
+  console.log(JSON.stringify({
+    initialError,
+    toolsHydrated: afterSecondPollJson.includes("Tools: all 1 required ones found") && afterSecondPollJson.includes("Ep 2"),
+    capsPreserved: afterThirdPollJson.includes("Supports: 1 of 1"),
+    recoveredFromDown,
+    keptRestarting,
+    restartSequence,
+  }));
 })();
 """, str(JS / "settings-services.js"), str(JS / "schedule.js"))
     assert result == {
-        "afterInitial503": "failed",
-        "afterRoutineRecovery": "status",
-        "updatedOnSecondPoll": True,
-        "hydratedFull": True,
-        "loadingOnReturn": False,
-        "restartSequence": ["Restarting Unshackle…", "Checking Unshackle…", "503 status"],
+        "initialError": "unshackle serve is unreachable",
+        "toolsHydrated": True,
+        "capsPreserved": True,
+        "recoveredFromDown": True,
+        "keptRestarting": True,
+        "restartSequence": ["Restarting Unshackle…", "Checking Unshackle…", "unshackle serve is unreachable"],
     }
 
 
