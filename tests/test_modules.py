@@ -190,7 +190,12 @@ def test_public_errors_redact_unshackle_secret_header():
     ('{"url":"https://cdn.example/seg.mp4?hdnea=fixture","next":"y"}', '{"url":"https://cdn.example/seg.mp4","next":"y"}'),
     ('{"url": "https:\\/\\/cdn.example\\/seg.mp4?hdnea=fixture"}', '{"url": "https:\\/\\/cdn.example\\/seg.mp4"}'),
     ("https://cdn.example/seg.mp4?-mode=fixture&hdnea=value", "https://cdn.example/seg.mp4"),
+    ("https://cdn.example/seg.mp4?!flag=1&hdnea=fixture", "https://cdn.example/seg.mp4"),
+    ("https://cdn.example/seg.mp4?a=1)hdnea=fixture", "https://cdn.example/seg.mp4"),
     ("https://cdn.example?email=a@b.example&hdnea=fixture", "https://cdn.example"),
+    ("https://[::1]?email=a@b.example&hdnea=fixture", "https://[::1]"),
+    ('{"url":"https://cdn.example/seg.mp4?token=fixture","next":"y"}', '{"url":"https://cdn.example/seg.mp4","next":"y"}'),
+    ("via http://user:1234?fixture@proxy:8080/seg.mp4?hdnea=fixture", "via http://***@proxy:8080/seg.mp4"),
     ("(https://cdn.example/seg.mp4?hdnea=fixture).", "(https://cdn.example/seg.mp4)."),
     ('{"issue":"#320","url":"https://cdn.example/seg.mp4#fixture"}', '{"issue":"#320","url":"https://cdn.example/seg.mp4"}'),
     ('{"issue":"#320","url":"https://cdn.example/seg.mp4#hdnea=fixture"}', '{"issue":"#320","url":"https://cdn.example/seg.mp4"}'),
@@ -215,8 +220,9 @@ def test_public_errors_keep_a_question_ending_prose(message):
 
 def test_public_url_rules_are_linear():
     start = time.monotonic()
-    no_credentials("a/" * 50000 + " " + "c#" * 50000)
+    no_credentials("a/" * 50000 + " " + "c#" * 50000 + " " + "x" * 50000)
     assert time.monotonic() - start < 1
+    assert display_argument("http://user:1234?pass@proxy:8080") == "http://***@proxy:8080"
 
 
 def test_local_paths_error_redacts_long_signed_query_before_slicing(tmp_path, monkeypatch):
