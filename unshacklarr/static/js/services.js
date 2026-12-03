@@ -25,22 +25,43 @@ function authenticationLabel(observation) {
   return "Not checked yet";
 }
 
+// Answers can arrive out of order: each request that can rewrite S.authenticationSetups is numbered when sent
+let setupSeq = 0;
+let setupListSeq = 0;  // the status or busy request the list on screen came from
+const setupAnswered = new Map();  // "service@backend" → setupSeq when a start or cancel answer for it came
+/* A status or busy answer: not over a list asked later, nor over a start or cancel answer that came after it was asked. */
+function takeSetups(setups, seq) {
+  if (seq < setupListSeq) return;
+  setupListSeq = seq;
+  const answered = (item) => setupAnswered.get(`${item.service}@${item.backend}`) >= seq;
+  S.authenticationSetups = [...setups.filter((item) => !answered(item)), ...(S.authenticationSetups || []).filter(answered)];
+}
+/* A start or cancel answer: not over a list asked later, nor over another answer for it that came after it was asked. */
+function takeSetup(setup, service, backend, seq) {
+  const key = `${service}@${backend}`;
+  if (seq <= Math.max(setupListSeq, setupAnswered.get(key) ?? 0)) return;
+  setupAnswered.set(key, setupSeq);
+  S.authenticationSetups = [...(S.authenticationSetups || []).filter((item) => item.service !== service || item.backend !== backend), setup];
+}
+
 async function startServiceAuthentication(service, backend = "") {
+  const seq = ++setupSeq;
   try {
     const setup = await api(`/api/unshackle/authentication/${encodeURIComponent(service)}`, {
       method: "POST", body: JSON.stringify({ backend }),
     });
-    S.authenticationSetups = [...(S.authenticationSetups || []).filter((item) => item.service !== service || item.backend !== backend), setup];
+    takeSetup(setup, service, backend, seq);
     renderServices();
   } catch (error) { toast(error.message, true); }
 }
 
 async function cancelServiceAuthentication(service, backend = "") {
+  const seq = ++setupSeq;
   try {
     const setup = await api(`/api/unshackle/authentication/${encodeURIComponent(service)}`, {
       method: "DELETE", body: JSON.stringify({ backend }),
     });
-    S.authenticationSetups = [...(S.authenticationSetups || []).filter((item) => item.service !== service || item.backend !== backend), setup];
+    takeSetup(setup, service, backend, seq);
     renderServices();
   } catch (error) { toast(error.message, true); }
 }
@@ -317,9 +338,10 @@ function revealService() {
 }
 async function loadServices() {
   if (!servicesDrawn) $("#sv-list").replaceChildren(loading("Checking the services…"));
+  const seq = ++setupSeq;
   const [status, cookies, checks] = await Promise.allSettled([api("/api/status?auth=1"), api("/api/cookies"), api("/api/service-checks")]);
   if (checks.status === "fulfilled") S.serviceChecks = checks.value;
-  if (status.status === "fulfilled") renderHealth(status.value);
+  if (status.status === "fulfilled") renderHealth(status.value, seq);
   servicesCookies = cookies.status === "fulfilled" ? cookies.value : { folder: null, files: {}, error: cookies.reason.message };
   if (status.status === "rejected" && !Object.keys(S.authentication || {}).length) {
     servicesDrawn = "";

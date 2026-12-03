@@ -157,6 +157,7 @@ Every change worth knowing, newest first. The format follows
 
 ### Fixed
 
+- Kept a sign-in's newest state on the Services page when answers arrive out of order, so a slow refresh no longer brings back Sign in while one runs, and a slow answer to Sign in no longer shows a finished sign-in as running.
 - Kept Add in a service's Cookies after its first cookie file, so a file for another profile can be added. Adding refuses a profile that already has a file. Replace still overwrites its own file.
 - **Download jobs kept their episode order across restarts.**
   Activity kept completed episodes and let users retry failed or stopped downloads.

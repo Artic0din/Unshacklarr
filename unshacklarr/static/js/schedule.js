@@ -515,14 +515,14 @@ $("#approval-reopen").onclick = () => showApprovals(currentApprovals, true);
 async function refreshBusy() {
   if (!document.hidden) {
     try {
-      const b = await api("/api/busy"), badge = $("#nav-busy");
+      const seq = ++setupSeq, b = await api("/api/busy"), badge = $("#nav-busy");
       badge.hidden = !(b.running || b.queued);
       badge.textContent = b.running || b.queued;
       badge.classList.toggle("queued", !b.running);
       badge.title = [b.running && `${b.running} downloading`, b.queued && `${b.queued} queued`].filter(Boolean).join(", ");
       showApprovals(b.approvals || []);
       S.authenticationLive = b.authentication || [];
-      S.authenticationSetups = b.authentication_setups || [];
+      takeSetups(b.authentication_setups || [], seq);
       if (showingSettings("services")) renderServices();  // a sign-in waiting for its answer moves on its own
       else if (servicesCookies && !servicesCookies.error) paintServicesBadge();  // an error (Unshackle down when read): asked again
       else loadServiceCookies();
@@ -532,15 +532,15 @@ async function refreshBusy() {
 }
 async function refreshHealth(full = false) {
   if (document.hidden && !full) { clearTimeout(healthTimer); healthTimer = setTimeout(refreshHealth, 60000); return; }  // out of sight
-  const authentication = !full && (showingSettings("services") || showingSettings("unshackle"));
-  try { renderHealth(await api(`/api/status${full ? "?full=1" : authentication ? "?auth=1" : ""}`)); } catch { /* the lights keep their last state */ }
+  const authentication = !full && (showingSettings("services") || showingSettings("unshackle")), seq = ++setupSeq;
+  try { renderHealth(await api(`/api/status${full ? "?full=1" : authentication ? "?auth=1" : ""}`), seq); } catch { /* the lights keep their last state */ }
   clearTimeout(healthTimer);  // after the await: calls that overlapped leave one loop, not one each
   healthTimer = setTimeout(refreshHealth, 60000);
 }
-function renderHealth(h) {
+function renderHealth(h, seq) {
   if (h.authentication) S.authentication = h.authentication;
   if (h.authentication_methods) S.authenticationMethods = h.authentication_methods;
-  if (h.authentication_setups) S.authenticationSetups = h.authentication_setups;
+  if (h.authentication_setups) takeSetups(h.authentication_setups, seq);
   paintLights(h);
   const detailed = h.unshackle && ("tools" in h.unshackle || h.unshackle.ok === false);
   if (detailed) unshackleDetails = {

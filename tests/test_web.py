@@ -923,7 +923,7 @@ def test_lightweight_authentication_refresh_repaints_visible_status():
     if not shutil.which("node"):
         pytest.skip("node is not installed")
     source = (Path(__file__).parents[1] / "unshacklarr" / "static" / "js" / "schedule.js").read_text()
-    render = re.search(r"^function renderHealth\(h\) \{.*?^\}", source, re.M | re.S).group()
+    render = re.search(r"^function renderHealth\(.*?^\}", source, re.M | re.S).group()
     render += "\n" + re.search(r"^function paintLights\(h\) \{.*?^\}", source, re.M | re.S).group()
     details = re.search(r"^let unshackleDetails = .*;$", source, re.M).group()
     harness = f"""
@@ -1031,6 +1031,11 @@ const source = [
   pick(services, /^const AUTH_METHOD_NAMES = .*?;$/m),
   pick(services, /^const AUTH_FAILURE_LABELS = .*?;$/m),
   pick(services, /^function authenticationLabel\(.*?^\}/ms),
+  pick(services, /^let setupSeq = .*$/m),
+  pick(services, /^let setupListSeq = .*$/m),
+  pick(services, /^const setupAnswered = .*$/m),
+  pick(services, /^function takeSetups\(.*?^\}/ms),
+  pick(services, /^function takeSetup\(.*?^\}/ms),
   pick(services, /^async function startServiceAuthentication\(.*?^\}/ms),
   pick(services, /^async function cancelServiceAuthentication\(.*?^\}/ms),
   pick(services, /^function signInCounts\(.*?^\}/ms),
