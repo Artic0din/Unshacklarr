@@ -5147,11 +5147,11 @@ def same_title(a: str, b: str) -> bool:
     """Two plain titles naming the same episode: a longer one when close (accents, a typo) or one holds the
     other; a short one (a country, under 8 letters) when the same, or spelt alike from the same start (Serbie,
     Serbia) but never merely close (Mali, Malibu; Chili, Chine)."""
-    parts = [part_number(a), part_number(b)]
-    if None not in parts and parts[0] != parts[1]:
+    if parts_conflict(a, b):
         return False
     numbers = [last_number(a), last_number(b)]
-    if None not in numbers and numbers[0] != numbers[1]:
+    if (None not in numbers and numbers[0] != numbers[1]
+            and numbers[0] not in part_numbers(b) and numbers[1] not in part_numbers(a)):
         # "the ambush part 1" is never "the ambush part 2", nor "rape on trial episode 1" "… episode 2" (0.96
         # alike: each fitted both Sonarr episodes, so neither was matched), however close the rest (by mj23au)
         return False
@@ -5195,7 +5195,10 @@ def same_stories(a: tuple[str, ...], b: tuple[str, ...], like) -> bool:
 
 def spelt_alike(a: str, b: str) -> bool:
     """Two stories that are one once their spaces are set aside: "runaround" is "the run around"."""
-    return same_title(a, b) or last_number(a) == last_number(b) and same_title(a.replace(" ", ""), b.replace(" ", ""))
+    return same_title(a, b) or (
+        not parts_conflict(a, b) and last_number(a) == last_number(b)
+        and same_title(a.replace(" ", ""), b.replace(" ", ""))
+    )
 
 
 def not_another(a: str, b: str) -> bool:
@@ -5206,7 +5209,7 @@ def not_another(a: str, b: str) -> bool:
     if same_title(a, b) or spelt_alike(a, b):
         return True
     few, many = sorted((a.split(), b.split()), key=len)
-    return bool(few) and last_number(a) == last_number(b) and few in (many[:len(few)], many[-len(few):])
+    return bool(few) and not parts_conflict(a, b) and last_number(a) == last_number(b) and few in (many[:len(few)], many[-len(few):])
 
 
 @functools.lru_cache(maxsize=1 << 14)
@@ -5218,9 +5221,13 @@ PART_IN_TITLE = re.compile(r"\bpart (\d+)\b")
 
 
 @functools.lru_cache(maxsize=1 << 14)
-def part_number(title: str) -> int | None:
-    parts = PART_IN_TITLE.findall(title)
-    return int(parts[-1]) if parts else None
+def part_numbers(title: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in PART_IN_TITLE.findall(title))
+
+
+def parts_conflict(a: str, b: str) -> bool:
+    pa, pb = part_numbers(a), part_numbers(b)
+    return bool(pa and pb and not (set(pa) & set(pb)))
 
 
 @functools.lru_cache(maxsize=1 << 14)
@@ -5229,7 +5236,8 @@ def last_number(title: str) -> int | None:
         return int(m[1])
     if (m := TITLE_NUMBER_WORD.search(title)) and not m[1]:
         return NUMBER_WORDS.index(m[2]) + 1
-    return part_number(title)
+    parts = part_numbers(title)
+    return parts[-1] if len(parts) == 1 else None
 
 
 def titles_of(sonarr_eps: list[dict], tmdb_eps: list[dict], own: bool = True, plain=usable_title) -> dict[int, set]:

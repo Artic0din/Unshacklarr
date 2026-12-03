@@ -7245,6 +7245,18 @@ def test_roman_part_numbers_find_their_own_episode():
     ]
     assert match_by_title(subtitled_service[:1], subtitled_sonarr, []) == {}
     assert match_by_title(subtitled_service[1:], subtitled_sonarr, []) == {}
+    from unshacklarr.web import not_another, plain_title, spelt_alike
+    assert not spelt_alike(plain_title("Part One: Room 101"), plain_title("Part Seven: Room 101"))
+    assert not not_another(plain_title("Part One: Room 101"), plain_title("Part Seven: Room 101"))
+    swapped_sonarr = [{"id": 12, "seasonNumber": 1, "episodeNumber": 7, "title": "The End / Part Seven: Room 101", "airDate": "2026-04-01"}]
+    swapped_service = [{"season": 1, "number": 1, "name": "Part One: Room 101 / The End"}]
+    assert match_by_title(swapped_service, swapped_sonarr, []) == {}
+    joined_sonarr = [
+        {"id": 13, "seasonNumber": 1, "episodeNumber": 1, "title": "The Ambush (1)", "airDate": "2026-04-01"},
+        {"id": 14, "seasonNumber": 1, "episodeNumber": 2, "title": "The Escape (2)", "airDate": "2026-04-08"},
+    ]
+    joined_service = [{"season": 1, "number": 1, "name": "The Ambush Part 1 / The Escape Part II"}]
+    assert {k: m["episodeId"] for k, m in match_by_title(joined_service, joined_sonarr, []).items()} == {"S01E01": 13}
 
 
 def test_the_library_folders_are_browsed_and_checked(tmp_path, monkeypatch):
