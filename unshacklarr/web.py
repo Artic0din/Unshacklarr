@@ -5147,6 +5147,9 @@ def same_title(a: str, b: str) -> bool:
     """Two plain titles naming the same episode: a longer one when close (accents, a typo) or one holds the
     other; a short one (a country, under 8 letters) when the same, or spelt alike from the same start (Serbie,
     Serbia) but never merely close (Mali, Malibu; Chili, Chine)."""
+    parts = [part_number(a), part_number(b)]
+    if None not in parts and parts[0] != parts[1]:
+        return False
     numbers = [last_number(a), last_number(b)]
     if None not in numbers and numbers[0] != numbers[1]:
         # "the ambush part 1" is never "the ambush part 2", nor "rape on trial episode 1" "… episode 2" (0.96
@@ -5211,11 +5214,22 @@ def letters(title: str) -> collections.Counter:
     return collections.Counter(title)
 
 
+PART_IN_TITLE = re.compile(r"\bpart (\d+)\b")
+
+
+@functools.lru_cache(maxsize=1 << 14)
+def part_number(title: str) -> int | None:
+    parts = PART_IN_TITLE.findall(title)
+    return int(parts[-1]) if parts else None
+
+
 @functools.lru_cache(maxsize=1 << 14)
 def last_number(title: str) -> int | None:
     if m := TITLE_NUMBER.search(title):
         return int(m[1])
-    return NUMBER_WORDS.index(m[2]) + 1 if (m := TITLE_NUMBER_WORD.search(title)) and not m[1] else None
+    if (m := TITLE_NUMBER_WORD.search(title)) and not m[1]:
+        return NUMBER_WORDS.index(m[2]) + 1
+    return part_number(title)
 
 
 def titles_of(sonarr_eps: list[dict], tmdb_eps: list[dict], own: bool = True, plain=usable_title) -> dict[int, set]:

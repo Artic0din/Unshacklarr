@@ -7234,6 +7234,17 @@ def test_roman_part_numbers_find_their_own_episode():
                {"season": 2, "number": 23, "name": "No Way Out, Part II: The Evilution of Frank"}]
     found = match_by_title(service, sonarr, [])
     assert {k: m["episodeId"] for k, m in found.items()} == {"S04E17": 1, "S04E18": 2, "S02E23": 4}
+    # differing part numbers before a shared subtitle never cross-match
+    subtitled_sonarr = [
+        {"id": 10, "seasonNumber": 1, "episodeNumber": 7, "title": "Part Seven: One Day", "airDate": "2026-04-01"},
+        {"id": 11, "seasonNumber": 1, "episodeNumber": 2, "title": "Part II: Room 101", "airDate": "2026-04-08"},
+    ]
+    subtitled_service = [
+        {"season": 1, "number": 1, "name": "Part One: One Day"},
+        {"season": 1, "number": 1, "name": "Part I: Room 101"},
+    ]
+    assert match_by_title(subtitled_service[:1], subtitled_sonarr, []) == {}
+    assert match_by_title(subtitled_service[1:], subtitled_sonarr, []) == {}
 
 
 def test_the_library_folders_are_browsed_and_checked(tmp_path, monkeypatch):
