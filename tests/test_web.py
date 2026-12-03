@@ -12236,7 +12236,7 @@ def test_cookie_import_form_keeps_server_error_visible():
       throw Object.assign(new Error(message), {status: 400});
     };
     vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
-      $, api, failed: text => text, document: {addEventListener() {}}, addEventListener() {}
+      $, api, failed: text => text, servicesCookies: null, document: {addEventListener() {}}, addEventListener() {}
     });
     let settled = false;
     $('#ck-form').onsubmit({submitter: {value: 'save'}, preventDefault() {}}).then(() => {

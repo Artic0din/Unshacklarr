@@ -488,6 +488,7 @@
  "Pick a device": "デバイスを選択",
  "Pick a download on the left to see where it stands.": "左のダウンロードを選ぶと状況を表示します。",
  "Pick a file or paste the cookies.": "ファイルを選ぶか、Cookie を貼り付けてください。",
+ "This profile already has a cookie file. Pick another name, or use Replace on that file.": "このプロファイルには既に Cookie ファイルがあります。別の名前を選ぶか、そのファイルの「置き換え」を使ってください。",
  "Pick a service and its URL first": "先にサービスとその URL を指定してください",
  "Pick a service and its URL first.": "先にサービスとその URL を指定してください。",
  "Pick a service and the series URL first, then save.": "先にサービスとシリーズの URL を指定してから保存してください。",

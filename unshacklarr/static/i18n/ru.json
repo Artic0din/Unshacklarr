@@ -489,6 +489,7 @@
  "Pick a device": "Выберите устройство",
  "Pick a download on the left to see where it stands.": "Выберите загрузку слева, чтобы увидеть её состояние.",
  "Pick a file or paste the cookies.": "Выберите файл или вставьте cookies.",
+ "This profile already has a cookie file. Pick another name, or use Replace on that file.": "У этого профиля уже есть файл cookies. Выберите другое имя или используйте «Заменить» для этого файла.",
  "Pick a service and its URL first": "Сначала выберите сервис и его URL",
  "Pick a service and its URL first.": "Сначала выберите сервис и его URL.",
  "Pick a service and the series URL first, then save.": "Сначала выберите сервис и URL сериала, затем сохраните.",

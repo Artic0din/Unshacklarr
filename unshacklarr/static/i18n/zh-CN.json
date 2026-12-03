@@ -488,6 +488,7 @@
  "Pick a device": "选择设备",
  "Pick a download on the left to see where it stands.": "在左侧选择一个下载以查看其进度。",
  "Pick a file or paste the cookies.": "选择文件或粘贴 Cookie。",
+ "This profile already has a cookie file. Pick another name, or use Replace on that file.": "此配置文件已有 Cookie 文件。请换一个名称，或对该文件使用“替换”。",
  "Pick a service and its URL first": "请先选择服务及其 URL",
  "Pick a service and its URL first.": "请先选择服务及其 URL。",
  "Pick a service and the series URL first, then save.": "请先选择服务和剧集 URL，然后保存。",
