@@ -6019,6 +6019,15 @@ def test_an_episode_queued_again_in_one_sonarrs_job_leaves_the_same_id_of_anothe
     assert sync.add_to_job("J", ep, {"service": "RTLP"}) is True
     cards = sorted((c["batch"], c.get("instance", ""), c["id"]) for c in sync.waiting.values())
     assert [c[:2] for c in cards] == [("J", ""), ("K", "sonarr-4k")] and cards[0][2] != cards[1][2]
+    # Competing workers sharing one batch: add_to_job selects the worker matching the active Sonarr, not running_jobs[batch]
+    main_worker = {"episodes": [], "stubs": {}, "closed": False, "sonarr": ""}
+    other_worker = {"episodes": [], "stubs": {}, "closed": False, "sonarr": "sonarr-4k"}
+    monkeypatch.setitem(sync.running_jobs, "SHARED", main_worker)
+    monkeypatch.setitem(sync.batch_jobs, "SHARED", [main_worker, other_worker])
+    ep2 = {"id": 43, "seasonNumber": 1, "episodeNumber": 3, "series": {"title": "Show", "tvdbId": 111}}
+    with sync.on_instance({"name": "sonarr-4k"}):
+        assert sync.add_to_job("SHARED", ep2, {"service": "RTLP"}) is True
+    assert main_worker["episodes"] == [] and [e["id"] for e in other_worker["episodes"]] == [43]
 
 
 def test_the_sign_in_hint_waits_for_two_quiet_minutes(tmp_path, monkeypatch):

@@ -7,6 +7,7 @@ const outcomeOf = (c) => c.outcome === "unavailable" && c.notOn ? trWith("Not on
 const KIND = { auto: "automatic sync", burst: "release time", manual: "started by hand", retry: "retried by hand", upgrade: "better language" };
 let term = null, termFit = null, termSocket = null, termFor = null, runsShown = 50, runsTimer = null;
 let runCards = [], picked_run = null, conFilter = "all", runsLoaded = false;
+const cancellingIds = new Set();  // waiting-* ids with a cancel POST in flight: refreshes keep their optimistic state
 let landOnLive = false;  // the menu's Activity was clicked: the next list shows what runs
 const speedLog = {};  // run id -> [[time, progress]], for the time left
 
@@ -59,7 +60,11 @@ async function openActivity() {
   // an answer made before a live message can land after it: the bar must not step back (a card the feed drew since
   // the request began, further on in the same step, stays; an answer further on than that message is newer)
   const drawn = new Map(runCards.map((c) => [c.id, c]));
-  runCards = cards.map((c) => { const was = drawn.get(c.id); return isLive(c) && was?.liveAt >= asked && further(was, c) ? was : c; });
+  runCards = cards.map((c) => {
+    const was = drawn.get(c.id);
+    if (was && typeof cancellingIds !== "undefined" && cancellingIds.has(c.id)) return was;
+    return isLive(c) && was?.liveAt >= asked && further(was, c) ? was : c;
+  });
   runsLoaded = true;
   forgetGoneRuns();
   clearTimeout(runsTimer);
@@ -561,11 +566,12 @@ function jobDone(j, st) {
 function listRow(c) {
   const started = new Date(c.started);
   const asking = isLive(c) && c.prompt;  // it waits for the person, not for the service: no pulse, no bar
+  const via = c.instance ? `${svcName(c.service)} · ${c.instance}` : svcName(c.service);
   const sub = isLive(c)
-    ? (asking ? svcName(c.service) : c.waiting ? `${svcName(c.service)} · in the queue`
-      : isQueued(c) ? `${svcName(c.service)} · waiting for a slot` : `${svcName(c.service)} · ${afterTracks(c) || speedOf(c) || c.step}`)
-    : c.outcome === "unavailable" && c.checks > 1 ? `${svcName(c.service)} · checked ${c.checks} times, last ${day(started)} ${time(started)}`
-    : `${day(started)} ${time(started)}${c.ended ? ` · ${duration(new Date(c.ended) - started)}` : ""}`;
+    ? (asking ? via : c.waiting ? `${via} · in the queue`
+      : isQueued(c) ? `${via} · waiting for a slot` : `${via} · ${afterTracks(c) || speedOf(c) || c.step}`)
+    : c.outcome === "unavailable" && c.checks > 1 ? `${via} · checked ${c.checks} times, last ${day(started)} ${time(started)}`
+    : `${c.instance ? `${c.instance} · ` : ""}${day(started)} ${time(started)}${c.ended ? ` · ${duration(new Date(c.ended) - started)}` : ""}`;
   const side = asking ? el("span", { className: "chip ask", textContent: "Waiting for your answer" })
     : isLive(c) ? (isQueued(c) ? el("span", { className: "chip", textContent: "Queued" }) : pulse())
     : el("span", { className: `chip o-${c.outcome}`, textContent: outcomeOf(c) });
@@ -982,7 +988,7 @@ $("#con-downloads").onclick = (e) => {
   $("#con").classList.remove("open"); picked_run = null; renderConsole();
 };
 $("#cd-back").onclick = () => history.state?.activity ? history.back() : closeActivityDetail();
-function dropWaitingDetail(id) {
+function dropWaitingDetail(id, active = false) {
   picked_run = null;
   if (typeof runBackKey !== "undefined") runBackKey = null;
   if (typeof $ === "function") $("#con")?.classList.remove("open");
@@ -990,8 +996,9 @@ function dropWaitingDetail(id) {
   if (typeof history !== "undefined" && history.state?.activity?.id === id) {
     const next = { ...history.state };
     delete next.activity;
+    const canPop = active || (!history.state?.inbox && (typeof activityIsVisible !== "function" || activityIsVisible()));
     history.replaceState?.(next, "");
-    history.back?.();
+    if (canPop) history.back?.();
   }
 }
 function closeActivityDetail(restoreFocus = true) {
@@ -1053,10 +1060,11 @@ function renderDetail(c) {
   const started = new Date(c.started);
   const acts = [series ? el("button", { className: "btn small", textContent: "Open series", dataset: { fk: "open" }, onclick: () => openDrawer(series) }) : "", ...runActs(c)].filter(Boolean);
   const onService = c.serviceEpisode && c.serviceEpisode !== c.sxxeyy ? `, as ${c.serviceEpisode}` : "";
+  const via = c.instance ? `${svcName(c.service)}${onService} · ${c.instance}` : `${svcName(c.service)}${onService}`;
   const head = el("div", { className: "cd-head" }, thumb("detail", posterOf(c)),
     el("div", {}, el("h2", { textContent: `${c.series} ${c.sxxeyy}` }),
-      el("small", { className: "line1", textContent: `${svcName(c.service)}${onService} · ${KIND[c.kind] || c.kind} · started ${day(started)} ${started.toLocaleTimeString(LOCALE)}` }),
-      el("small", { className: "line2" }, el("b", { textContent: `${svcName(c.service)}${onService}` }), `${KIND[c.kind] || c.kind} · ${day(started)} ${time(started)}`)),
+      el("small", { className: "line1", textContent: `${via} · ${KIND[c.kind] || c.kind} · started ${day(started)} ${started.toLocaleTimeString(LOCALE)}` }),
+      el("small", { className: "line2" }, el("b", { textContent: via }), `${KIND[c.kind] || c.kind} · ${day(started)} ${time(started)}`)),
     el("div", { className: "act" }, ...acts));
   const topTitle = `${c.series} ${c.sxxeyy}`;
   $("#cd-top-title").textContent = $("#cd-top-title").title = topTitle;
@@ -1473,14 +1481,18 @@ async function requeue(c) {
   openActivity();
 }
 async function unqueue(c) {
+  if (typeof cancellingIds !== "undefined" && cancellingIds.has(c.id)) return;
+  if (typeof cancellingIds !== "undefined") cancellingIds.add(c.id);
   cancelLocally((x) => x.id === c.id);
   try {
     await api(`/api/queue/${c.episodeId}/remove${c.instance ? `?sonarr=${encodeURIComponent(c.instance)}` : ""}`, { method: "POST" });
     toast(`${c.sxxeyy} cancelled`);
   } catch {
     toast(`${c.sxxeyy} had already started: stop it from its card`);
+  } finally {
+    if (typeof cancellingIds !== "undefined") cancellingIds.delete(c.id);
   }
-  if (typeof picked_run !== "undefined" && picked_run === c.id) dropWaitingDetail(c.id);
+  if (typeof picked_run !== "undefined" && picked_run === c.id) dropWaitingDetail(c.id, true);
   openActivity();
 }
 async function stopRun(c, button) {

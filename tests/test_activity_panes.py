@@ -1152,3 +1152,76 @@ function runCase(width, mode) {
         "renderedId": "waiting-736f6e6172722d346b-42",
         "conOpen": True,
     }
+
+
+def test_queued_card_edge_cases_inbox_refresh_dedup_and_instance_label():
+    result = node(r"""
+const fs = require("fs"), vm = require("vm");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const grab = (name) => src.match(new RegExp(`(?:async )?function ${name}\\b[\\s\\S]*?\\n}\\n`))[0];
+const card4k = { id: "waiting-736f6e6172722d346b-42", episodeId: 42, instance: "sonarr-4k", sxxeyy: "S01E02",
+  series: "Show", service: "TEST", kind: "manual", started: "2026-12-04T01:29:00Z", outcome: "running", waiting: true };
+const cardMain = { ...card4k, id: "waiting-42", instance: "" };
+
+// 1. Background refresh while Inbox is open over a queued phone detail strips activity without calling history.back()
+let backs = 0;
+const inboxStack = [{}, { inbox: true, activity: { id: card4k.id, tool: false, backKey: null, hash: "#log" } }];
+const history = { get state() { return inboxStack[1]; }, replaceState(s) { inboxStack[1] = s; }, back() { backs += 1; } };
+const stub = () => ({ textContent: "", title: "", value: "", hidden: false, open: false, classList: { add() {}, remove() {} }, replaceChildren() {} });
+let resolveCancel;
+const posts = [];
+const ctx = {
+  innerWidth: 600, history, LOCALE: "en", S: { series: [] }, KIND: { manual: "started by hand" }, termFor: null,
+  document: { hidden: false, querySelectorAll: () => [] },
+  $: () => stub(),
+  el: (tag, props = {}, ...children) => ({ tag, ...props, children }),
+  isLive: (c) => c.outcome === "running", isQueued: () => true, afterTracks: () => "", speedOf: () => "",
+  svcName: (s) => s, day: () => "today", time: () => "01:30", duration: () => "1 s", outcomeOf: (c) => c.outcome,
+  thumb: () => ({}), posterOf: () => "", pulse: () => ({}), hovering: () => "",
+  itemKey: (i) => i?.id || null, itemRow: (i) => i, emptyHistory: () => ({}), drawRunningChips() {}, glideBars() {},
+  activityIsVisible: () => false, recordActivityDetail() {}, markPicked: () => "downloads", renderJob() {}, renderDetail() {},
+  nothingPicked() {}, setupButton: () => "", signInAction: () => "", toast() {}, followLive() {}, forgetGoneRuns() {},
+  further: () => false, failed: () => ({}), activityLater() {}, clearTimeout() {}, setTimeout: () => 0,
+  renderConsole: () => ctx.drawConsole(false),
+  api: (path) => {
+    if (path.startsWith("/api/queue/")) { posts.push(path); return new Promise((r) => { resolveCancel = r; }); }
+    if (path === "/api/runs") return Promise.resolve([card4k]);
+    return Promise.resolve({ items: [] });
+  },
+};
+vm.createContext(ctx);
+vm.runInContext(
+  `var runCards = [${JSON.stringify(card4k)}], picked_run = ${JSON.stringify(card4k.id)}, conFilter = "all", runsShown = 50, landOnLive = false, runsLoaded = true, runBackKey = null, activityDetail = ${JSON.stringify({ id: card4k.id })}, runsSeq = 0, runsTimer = null, liveFeed = null;\n` +
+  `const cancellingIds = new Set();\n` +
+  ["jobsOf", "drawConsole", "dropWaitingDetail", "openActivity", "cancelLocally", "unqueue", "runActs", "listRow"].map(grab).join("\n"),
+  ctx
+);
+(async () => {
+  // Inbox open: refresh sees card4k vanished -> strips activity from state, does NOT call history.back()
+  ctx.runCards = [];
+  ctx.drawConsole(false);
+  const afterInboxRefresh = { backs, state: inboxStack[1] };
+
+  // 2. Refresh while cancel POST is pending keeps optimistic cancelled state (Cancel stays gone, no duplicate POST)
+  ctx.runCards = [card4k];
+  ctx.picked_run = card4k.id;
+  const pending = ctx.unqueue(card4k);
+  await ctx.openActivity();
+  const labelsDuringRefresh = ctx.runActs(ctx.runCards[0]).map((a) => a.textContent);
+  await ctx.unqueue(card4k);  // duplicate click ignored while in flight
+  resolveCancel({});
+  await pending;
+
+  // 3. Duplicate episode rows across main Sonarr and sonarr-4k render distinct subtitles naming sonarr-4k
+  const mainText = JSON.stringify(ctx.listRow(cardMain));
+  const otherText = JSON.stringify(ctx.listRow(card4k));
+  console.log(JSON.stringify({ afterInboxRefresh, labelsDuringRefresh, cancelPosts: posts.length, mainHas4k: mainText.includes("sonarr-4k"), otherHas4k: otherText.includes("sonarr-4k") }));
+})();
+""", str(JS / "activity.js"))
+    assert result == {
+        "afterInboxRefresh": {"backs": 0, "state": {"inbox": True}},
+        "labelsDuringRefresh": [],
+        "cancelPosts": 1,
+        "mainHas4k": False,
+        "otherHas4k": True,
+    }
