@@ -813,8 +813,8 @@ def test_a_job_can_lose_a_queued_episode_or_stop(tmp_path, monkeypatch):
     def download(payload, run=None):
         started.append(payload["wanted"][0])
         if payload["wanted"][0] == "S02E05":
-            sync.waiting.pop(206, None)
-            sync.unqueued.add((run.card["batch"], 206))  # S02E06 taken out of the queue from Activity
+            sync.waiting.pop("waiting-206", None)
+            sync.unqueued.add((run.card["batch"], "waiting-206"))  # S02E06 taken out of the queue from Activity
         if payload["wanted"][0] == "S02E07":  # then the whole job stopped: its queued ones cancelled
             for i, card in list(sync.waiting.items()):
                 if card.get("batch") == run.card["batch"]:
@@ -841,11 +841,11 @@ def test_an_episode_taken_out_of_one_job_is_still_downloaded_by_another(tmp_path
     monkeypatch.setattr(sync, "download_request", lambda show, config, sx, out, backend=None: {"service": "RTLP", "title_id": "t", "wanted": [sx], "output_dir": str(out)})
     monkeypatch.setattr(sync, "notify", lambda *a, **k: None)
     monkeypatch.setattr(sync, "finish_download", lambda *a, **k: None, raising=False)
-    sync.waiting[205] = {"batch": "20261122-100000-aaaaaa", "tvdbId": 111, "sxxeyy": "S02E05"}
-    assert sync.take_out(205)
+    sync.waiting["waiting-205"] = {"batch": "20261122-100000-aaaaaa", "tvdbId": 111, "sxxeyy": "S02E05", "episodeId": 205}
+    assert sync.take_out("waiting-205")
     sync.sync(sync.read_file(), {}, [episode(111, 2, 5)], manual=True, kind="manual")
     assert started == ["S02E05"]
-    assert ("20261122-100000-aaaaaa", 205) in sync.unqueued  # job A, reaching it, still skips it
+    assert ("20261122-100000-aaaaaa", "waiting-205") in sync.unqueued  # job A, reaching it, still skips it
     sync.unqueued.clear()
 
 
@@ -857,12 +857,12 @@ def test_a_cancelled_episode_queued_again_keeps_its_place_or_goes_last(tmp_path,
         sx, batch = payload["wanted"][0], run.card["batch"]
         started.append(sx)
         if sx == "S02E05":  # S02E06 and S02E07 cancelled, then S02E06 queued again before its turn
-            for i in (206, 207):
+            for i in ("waiting-206", "waiting-207"):
                 sync.waiting.pop(i)
                 sync.unqueued.add((batch, i))
             assert sync.add_to_job(batch, episode(111, 2, 6), {"service": "RTLP"})
         if sx == "S02E08":  # S02E07, skipped by now, queued again: it goes last
-            assert sync.add_to_job(batch, episode(111, 2, 7), {"service": "RTLP"}) and 207 in sync.waiting
+            assert sync.add_to_job(batch, episode(111, 2, 7), {"service": "RTLP"}) and "waiting-207" in sync.waiting
         raise sync.UnshackleError("no such title")
 
     monkeypatch.setattr(sync, "run_job_retrying", download)
@@ -907,7 +907,7 @@ def test_a_paused_job_ends_its_download_then_waits(tmp_path, monkeypatch):
     job = threading.Thread(target=sync.sync, args=(sync.read_file(), {}, [episode(111, 2, 5), episode(111, 2, 6)]), kwargs={"manual": True, "kind": "manual"})
     job.start()
     time.sleep(1.5)
-    assert started == ["S02E05"] and sync.waiting[206]["paused"]  # paused: S02E06 waits
+    assert started == ["S02E05"] and sync.waiting["waiting-206"]["paused"]  # paused: S02E06 waits
     sync.pause_job(next(iter(sync.running_jobs)), False)
     job.join(5)
     assert started == ["S02E05", "S02E06"] and not sync.paused_jobs
@@ -1716,6 +1716,9 @@ def test_authentication_setup_uses_the_selected_backends_service_option_types(tm
                 }
             ]
 
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, **kwargs):
             created.append((method, path, kwargs))
             return {"session_id": "selected-session", "status": "authenticating"}
@@ -1940,6 +1943,9 @@ def test_authentication_setup_accepts_configured_backend_names_and_never_routes_
         def services(self):
             return SERVICES
 
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, **kwargs):
             self.calls.append((method, path, kwargs))
             if method == "POST":
@@ -2109,6 +2115,9 @@ def test_legacy_setup_requires_read_proof_before_answer_or_retry(tmp_path, monke
         def services(self):
             return SERVICES
 
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, **kwargs):
             calls.append((method, path, kwargs))
             if method == "GET":
@@ -2179,6 +2188,9 @@ def test_authentication_setup_retry_cleans_the_old_owner_then_uses_the_requested
         def services(self):
             return SERVICES
 
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, **kwargs):
             self.calls.append((method, path, kwargs))
             return {"session_id": self.session_id} if method == "POST" else {"status": "ok"}
@@ -2223,6 +2235,9 @@ def test_authentication_setup_stable_owner_identity_survives_api_key_rotation(tm
 
         def services(self):
             return SERVICES
+
+        def dl_config(self):
+            return {}
 
         def call(self, method, path, **kwargs):
             self.calls.append((method, path, kwargs))
@@ -2298,6 +2313,9 @@ def test_cancel_and_retry_serialize_orphaning_before_replacement_sign_in(tmp_pat
         def services(self):
             return SERVICES
 
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, **kwargs):
             if method == "POST":
                 return {"session_id": "original-session"}
@@ -2316,6 +2334,9 @@ def test_cancel_and_retry_serialize_orphaning_before_replacement_sign_in(tmp_pat
 
         def services(self):
             return SERVICES
+
+        def dl_config(self):
+            return {}
 
         def call(self, method, path, **kwargs):
             assert method == "POST"
@@ -2749,6 +2770,9 @@ def test_authentication_setup_only_serializes_network_calls_for_the_same_identit
         def services(self):
             return SERVICES
 
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, **kwargs):
             main_started.set()
             assert release_main.wait(2)
@@ -2757,6 +2781,9 @@ def test_authentication_setup_only_serializes_network_calls_for_the_same_identit
     class Vpn:
         def services(self):
             return SERVICES
+
+        def dl_config(self):
+            return {}
 
         def call(self, method, path, **kwargs):
             return {"session_id": "vpn-session"}
@@ -4376,7 +4403,7 @@ def test_a_download_asked_in_one_audio_language_asks_it_first_and_accepts_it(tmp
     # queued again in its job while it runs, its card keeps the language: cancelled again, then queued again, it still asks it
     sync.running_jobs["20261117-000000-abcdef"] = {"episodes": [], "stubs": {}, "closed": False, "audio": "fr"}
     assert sync.add_to_job("20261117-000000-abcdef", episode(111, 2, 8), config["series"][111])
-    assert sync.waiting[episode(111, 2, 8)["id"]]["audio_override"] == "fr"
+    assert sync.waiting[f"waiting-{episode(111, 2, 8)['id']}"]["audio_override"] == "fr"
 
 
 def test_a_download_asked_in_one_audio_language_replaces_a_file_only_in_it(tmp_path, monkeypatch):
@@ -6060,10 +6087,35 @@ def test_a_job_takes_in_only_episodes_with_its_own_replace_choice(tmp_path, monk
     monkeypatch.setitem(sync.running_jobs, "J", {"episodes": [], "stubs": {}, "closed": False, "replace": True})
     assert sync.add_to_job("J", ep, show, replace=False) is False
     assert sync.add_to_job("J", ep, show, replace=True) is True
-    assert sync.waiting[9]["replace"] is True  # cancelled from here, it is queued again replacing
-    sync.waiting.pop(9, None)
+    assert sync.waiting["waiting-9"]["replace"] is True  # cancelled from here, it is queued again replacing
+    sync.waiting.pop("waiting-9", None)
     with sync.on_instance({"name": "sonarr-4k"}):
         assert sync.queued_card(ep, show, "manual", "J")["instance"] == "sonarr-4k"
+
+
+def test_an_episode_queued_again_in_one_sonarrs_job_leaves_the_same_id_of_another_sonarr_queued(tmp_path, monkeypatch):
+    # Episode 42 of sonarr-4k waits in its job; the main Sonarr's episode 42 queued again in its own: both wait, each
+    # with its card, and add_to_job refuses a worker owned by another Sonarr instance
+    sync = load(tmp_path, monkeypatch)
+    ep = {"id": 42, "seasonNumber": 1, "episodeNumber": 2, "series": {"title": "Show", "tvdbId": 111}}
+    monkeypatch.setitem(sync.running_jobs, "J", {"episodes": [], "stubs": {}, "closed": False, "sonarr": ""})
+    monkeypatch.setitem(sync.running_jobs, "K", {"episodes": [], "stubs": {}, "closed": False, "sonarr": "sonarr-4k"})
+    with sync.on_instance({"name": "sonarr-4k"}):
+        assert sync.add_to_job("J", ep, {"service": "RTLP"}) is False
+        assert sync.add_to_job("K", ep, {"service": "RTLP"}) is True
+    assert sync.add_to_job("K", ep, {"service": "RTLP"}) is False
+    assert sync.add_to_job("J", ep, {"service": "RTLP"}) is True
+    cards = sorted((c["batch"], c.get("instance", ""), c["id"]) for c in sync.waiting.values())
+    assert [c[:2] for c in cards] == [("J", ""), ("K", "sonarr-4k")] and cards[0][2] != cards[1][2]
+    # Competing workers sharing one batch: add_to_job selects the worker matching the active Sonarr, not running_jobs[batch]
+    main_worker = {"episodes": [], "stubs": {}, "closed": False, "sonarr": ""}
+    other_worker = {"episodes": [], "stubs": {}, "closed": False, "sonarr": "sonarr-4k"}
+    monkeypatch.setitem(sync.running_jobs, "SHARED", main_worker)
+    monkeypatch.setitem(sync.batch_jobs, "SHARED", [main_worker, other_worker])
+    ep2 = {"id": 43, "seasonNumber": 1, "episodeNumber": 3, "series": {"title": "Show", "tvdbId": 111}}
+    with sync.on_instance({"name": "sonarr-4k"}):
+        assert sync.add_to_job("SHARED", ep2, {"service": "RTLP"}) is True
+    assert main_worker["episodes"] == [] and [e["id"] for e in other_worker["episodes"]] == [43]
 
 
 def test_the_sign_in_hint_waits_for_two_quiet_minutes(tmp_path, monkeypatch):
@@ -6109,7 +6161,7 @@ def test_a_separate_programme_is_found_by_its_title_and_looked_for_once_a_day(tm
                 return {"results": results}
             return {"titles": [{"type": "movie", "name": "Britain's Forgotten Girls", "year": 2026}]}
     monkeypatch.setattr(sync, "backend_for", lambda tag, config=None: Serve())
-    monkeypatch.setattr(sync, "serve_params", lambda show, config: {})
+    monkeypatch.setattr(sync, "serve_params", lambda show, config, backend=None: {})
     show, config = {"service": "iP", "programmes": True}, {}
     ep = {"id": 56, "seasonNumber": 2026, "episodeNumber": 56, "title": "Britain’s Forgotten Girls", "airDateUtc": "2026-10-01T20:00:00Z"}
     assert sync.title_key("The Britain's Forgotten Girls") == sync.title_key("britain’s forgotten girls")
@@ -6146,7 +6198,7 @@ def test_the_very_title_from_years_apart_is_another_programme(tmp_path, monkeypa
         def call(self, method, path, json=None):
             return {"results": [{"id": "p", "title": "The Siege"}]} if path == "/api/search" else {"titles": titles}
     monkeypatch.setattr(sync, "backend_for", lambda tag, config=None: Serve())
-    monkeypatch.setattr(sync, "serve_params", lambda show, config: {})
+    monkeypatch.setattr(sync, "serve_params", lambda show, config, backend=None: {})
     show = {"service": "iP", "programmes": True}
     ep = lambda id_, aired: {"id": id_, "seasonNumber": 2026, "episodeNumber": id_, "title": "The Siege", "airDateUtc": aired}
     titles[:] = [{"type": "movie", "name": "The Siege", "year": 2019}]
@@ -6172,7 +6224,7 @@ def test_the_year_of_a_new_years_airing_is_the_local_one(tmp_path, monkeypatch):
                 return {"results": [{"id": "p", "title": "Wonder: The Film"}]}
             return {"titles": [{"type": "movie", "name": "Wonder", "year": 2026}]}
     monkeypatch.setattr(sync, "backend_for", lambda tag, config=None: Serve())
-    monkeypatch.setattr(sync, "serve_params", lambda show, config: {})
+    monkeypatch.setattr(sync, "serve_params", lambda show, config, backend=None: {})
     show = {"service": "iP", "programmes": True}
     ep = {"id": 1, "seasonNumber": 2026, "episodeNumber": 1, "title": "Wonder", "airDateUtc": "2025-12-31T23:30:00Z"}
     assert sync.programme_for(show, ep, {}, True)["how"] == "title and subtitle"  # the UTC date converted to local
@@ -6264,7 +6316,7 @@ def test_a_programme_is_found_inside_the_series_its_search_answers(tmp_path, mon
         def call(self, method, path, json=None):
             return {"results": results} if path == "/api/search" else {"titles": listings[json["title_id"]]}
     monkeypatch.setattr(sync, "backend_for", lambda tag, config=None: Serve())
-    monkeypatch.setattr(sync, "serve_params", lambda show, config: {})
+    monkeypatch.setattr(sync, "serve_params", lambda show, config, backend=None: {})
     show = {"service": "iP", "programmes": True}
     ep = {"id": 101, "seasonNumber": 10, "episodeNumber": 1, "title": "Fallen Women", "airDateUtc": "2026-09-20T21:00:00Z"}
     match = sync.programme_for(show, ep, {}, True)
@@ -6487,7 +6539,7 @@ def test_a_sync_ending_keeps_the_slot_its_batchs_other_sync_still_uses(tmp_path,
     sync.pause_job("J", True)
 
     def retry_ends_at_once(*a, **k):
-        assert sync.waiting[9]["paused"] is True  # queued under a paused batch: shown paused
+        assert sync.waiting["waiting-9"]["paused"] is True  # queued under a paused batch: shown paused
         return 0
     monkeypatch.setattr(sync, "run_episodes", retry_ends_at_once)
     sync.sync({"series": {111: {"service": "iV"}}}, {}, [ep], kind="manual", batch="J")  # the retry, ending first
@@ -6669,6 +6721,231 @@ def test_a_service_profile_is_not_the_account_profile(tmp_path, monkeypatch):
     line = sync.options.command_line(payload)
     assert line.index("--profile PRK_DO") > line.index(" NF ")  # after the service: its option, not dl's
     assert sync.serve_params(show, {})["service_params"] == {"profile": "PRK_DO"}
+
+
+def test_a_programme_search_and_listing_sign_in_as_unshackle_yaml_says(tmp_path, monkeypatch):
+    # #326: serve does not apply unshackle.yaml's dl:, so a lookup sent without it used another account, or no proxy
+    sync = load(tmp_path, monkeypatch)
+    asked = []
+    resolves = 0
+
+    class Serve:
+        def services(self):
+            return []
+
+        def dl_config(self):
+            return {"profile": "yaml", "proxy": "http://yaml:3128", "remote": True, "server": "far", "quality": 1080}
+
+        def call(self, method, path, json=None):
+            asked.append(json)
+            return {"results": [{"id": "p", "title": "Wonder"}]} if path == "/api/search" else {"titles": [{"type": "movie", "name": "Wonder"}]}
+
+    def resolve(tag, config=None):
+        nonlocal resolves
+        resolves += 1
+        return Serve()
+
+    monkeypatch.setattr(sync, "backend_for", resolve)
+    ep = {"id": 1, "seasonNumber": 2026, "episodeNumber": 1, "title": "Wonder", "airDate": "2026-01-01"}
+
+    sync.programme_for({"service": "iP", "programmes": True}, ep, {}, True)
+
+    sent = [{k: v for k, v in p.items() if k not in ("service", "query", "title_id")} for p in asked]
+    assert sent == [{"profile": "yaml", "proxy": "http://yaml:3128"}] * 2  # never its relay, nor its quality
+    assert resolves == 1  # backend_for resolved once for both the search and its serve_params
+
+
+def test_the_series_own_profile_and_proxy_win_over_unshackle_yaml(tmp_path, monkeypatch):
+    sync = load(tmp_path, monkeypatch)
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: {"profile": "yaml", "proxy": "http://yaml:3128", "no_proxy": True})
+    config = {"defaults": {"--proxy": "http://every:3128"}, "service_defaults": {"MLT": {"options": {"--remote": True, "--server": "far"}}}}
+    show = {"service": "MLT", "title": "x", "options": {"--profile": "mine"}}
+
+    # DownStream's --proxy clears YAML's no_proxy so the chosen proxy is actually used
+    assert sync.serve_params(show, config) == {"profile": "mine", "proxy": "http://every:3128", "remote": True, "server": "far"}
+    # Explicit --no-proxy: False clears YAML's no_proxy without adding a proxy
+    assert sync.serve_params({"service": "MLT", "options": {"--no-proxy": False}}, {}) == {"profile": "yaml"}
+
+    # Reverse direction: DownStream's --no-proxy drops YAML's proxy instead of sending both
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: {"profile": "yaml", "proxy": "http://yaml:3128"})
+    assert sync.serve_params({"service": "MLT", "options": {"--no-proxy": True}}, {}) == {"profile": "yaml", "no_proxy": True}
+
+    # Per-service no_proxy in YAML drops global YAML proxy; redacted YAML proxy credentials are not sent
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: {"profile": "yaml", "proxy": "http://***@proxy.example:3128", "iP": {"no_proxy": True}})
+    assert sync.serve_params({"service": "MLT"}, {}) == {"profile": "yaml"}
+    assert sync.serve_params({"service": "iP"}, {}) == {"profile": "yaml", "no_proxy": True}
+
+    # Unreachable /api/config (e.g. remote-only serve 404) or None dl_config falls back to DownStream's own options
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: (_ for _ in ()).throw(sync.UnshackleError("404")))
+    assert sync.serve_params(show, config) == {"profile": "mine", "proxy": "http://every:3128", "remote": True, "server": "far"}
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: None)
+    assert sync.serve_params(show, config) == {"profile": "mine", "proxy": "http://every:3128", "remote": True, "server": "far"}
+
+    # DownStream default --proxy + series --no-proxy (and inverse) never send both proxy and no_proxy
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: {})
+    assert sync.serve_params({"service": "MLT", "options": {"--no-proxy": True}}, {"defaults": {"--proxy": "http://every:3128"}}) == {"no_proxy": True}
+    assert sync.serve_params({"service": "MLT", "options": {"--proxy": "http://series:3128"}}, {"defaults": {"--no-proxy": True}}) == {"proxy": "http://series:3128"}
+    # Blank or False series overrides clear inherited defaults instead of keeping them
+    assert sync.serve_params(
+        {"service": "MLT", "options": {"--profile": "", "--proxy": "", "--remote": False}},
+        {"defaults": {"--profile": "every", "--proxy": "http://every:3128", "--remote": True}},
+    ) == {}
+
+    # Malformed YAML proxy URL is dropped instead of being forwarded to break lookups
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: {"profile": "yaml", "proxy": "http://[invalid"})
+    assert sync.serve_params({"service": "MLT"}, {}) == {"profile": "yaml"}
+
+    # HTTP 429 Retry-After from /api/config propagates instead of silently running without YAML defaults
+    rate_limited = sync.UnshackleError("busy")
+    rate_limited.retry_after = 30
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: (_ for _ in ()).throw(rate_limited))
+    with pytest.raises(sync.UnshackleError) as exc_info:
+        sync.serve_params({"service": "MLT"}, {})
+    assert exc_info.value.retry_after == 30
+
+    # A timeout confined to /api/config must not poison /api/services, 404 is cached briefly, and {} must not KeyError
+    backend = sync.Unshackle(tmp_path)
+    backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://serve.test", "unshackle_api_key": "k" * 32})
+    calls = []
+
+    def fake_request(method, url, **kwargs):
+        calls.append(url)
+        if url.endswith("/api/config"):
+            raise sync.requests.ReadTimeout("config slow")
+        class Resp:
+            is_redirect = False
+            status_code = 200
+            ok = True
+            def json(self): return {"services": [{"tag": "MLT", "options": []}]}
+        return Resp()
+
+    monkeypatch.setattr("unshacklarr.backend.requests.request", fake_request)
+    assert sync.serve_params({"service": "MLT"}, {}, backend) == {}
+    assert any(u.endswith("/api/services") for u in calls)
+
+    backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://serve.test", "unshackle_api_key": "k" * 32})
+    not_found_calls = 0
+
+    def fake_404(method, url, **kwargs):
+        nonlocal not_found_calls
+        if url.endswith("/api/config"):
+            not_found_calls += 1
+            class NotFound:
+                is_redirect = False
+                status_code = 404
+                ok = False
+                text = "Not Found"
+                headers = {}
+                def json(self): return {"error": "Not Found"}
+            return NotFound()
+        class ServicesResp:
+            is_redirect = False
+            status_code = 200
+            ok = True
+            def json(self): return {"services": [{"tag": "MLT", "options": []}]}
+        return ServicesResp()
+
+    monkeypatch.setattr("unshacklarr.backend.requests.request", fake_404)
+    now = [100.0]
+    monkeypatch.setattr("unshacklarr.backend.time.monotonic", lambda: now[0])
+    assert sync.serve_params({"service": "MLT"}, {}, backend) == {}
+    now[0] = 140.0
+    assert sync.serve_params({"service": "MLT"}, {}, backend) == {}
+    assert not_found_calls == 1
+    # Cached 404 did not refresh its timestamp at t=140, so it expires at t=161.
+    now[0] = 161.0
+    assert sync.serve_params({"service": "MLT"}, {}, backend) == {}
+    assert not_found_calls == 2
+
+    # Intermediate layer toggling no-proxy or proxy does not permanently wipe inherited defaults when undone by series
+    cfg_restore_proxy = {
+        "defaults": {"--proxy": "http://default-proxy:8080"},
+        "service_defaults": {"MLT": {"options": {"--no-proxy": True}}},
+    }
+    show_restore_proxy = {"service": "MLT", "options": {"--no-proxy": False}}
+    assert sync.sign_in_params(show_restore_proxy, cfg_restore_proxy, backend) == {"proxy": "http://default-proxy:8080"}
+
+    cfg_restore_no_proxy = {
+        "defaults": {"--no-proxy": True},
+        "service_defaults": {"MLT": {"options": {"--proxy": "http://svc-proxy:8080"}}},
+    }
+    show_restore_no_proxy = {"service": "MLT", "options": {"--proxy": ""}}
+    assert sync.sign_in_params(show_restore_no_proxy, cfg_restore_no_proxy, backend) == {"no_proxy": True}
+
+    # YAML global/service proxy precedence survives until DownStream overrides are applied, and truthy string flags convert
+    monkeypatch.setattr(backend, "dl_config", lambda: {"proxy": "http://yaml-global:8080", "MLT": {"no_proxy": True}})
+    assert sync.sign_in_params({"service": "MLT", "options": {"--no-proxy": False}}, {}, backend) == {"proxy": "http://yaml-global:8080"}
+    monkeypatch.setattr(backend, "dl_config", lambda: {"no_proxy": True, "MLT": {"proxy": "http://yaml-svc:8080"}})
+    assert sync.sign_in_params({"service": "MLT", "options": {"--proxy": ""}}, {}, backend) == {"no_proxy": True}
+    monkeypatch.setattr(backend, "dl_config", lambda: {})
+    assert sync.sign_in_params(
+        {"service": "MLT", "options": {"--no-proxy": "yes"}},
+        {"service_defaults": {"MLT": {"options": {"--proxy": "http://svc-proxy:8080"}}}},
+        backend,
+    ) == {"no_proxy": True}
+
+    fresh_backend = sync.Unshackle(tmp_path)
+    fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://serve.test", "unshackle_api_key": "k" * 32})
+    class EmptyConfigResp:
+        is_redirect = False
+        status_code = 200
+        ok = True
+        def json(self): return {}
+    class ValidConfigResp:
+        is_redirect = False
+        status_code = 200
+        ok = True
+        def json(self): return {"config": {"dl": {"profile": "recovered"}}}
+    responses = iter([EmptyConfigResp(), ValidConfigResp()])
+    monkeypatch.setattr("unshacklarr.backend.requests.request", lambda method, url, **kw: next(responses))
+    # Malformed /api/config without a config dict falls back without poisoning the 10-minute cache
+    assert fresh_backend.dl_config() == {}
+    assert fresh_backend.dl_config() == {"profile": "recovered"}
+
+    # In-flight 404 on old server does not poison new server after configure() replaces _down
+    fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://old.test", "unshackle_api_key": "k" * 32})
+    def switch_and_404(method, path, **kw):
+        fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://new.test", "unshackle_api_key": "k" * 32})
+        err = sync.UnshackleError("404")
+        err.status = 404
+        raise err
+    monkeypatch.setattr(fresh_backend, "call", switch_and_404)
+    with pytest.raises(sync.UnshackleError):
+        fresh_backend.cached_get("/api/config", cache_404=True)
+    assert fresh_backend._down == {}
+
+    # In-flight successful /api/config on old server does not overwrite new server's cache after configure()
+    fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://old.test", "unshackle_api_key": "k" * 32})
+    def switch_and_return_old(path, **kw):
+        fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://new.test", "unshackle_api_key": "k" * 32})
+        fresh_backend._config = (100.0, {"dl": {"profile": "new-server"}})
+        return {"config": {"dl": {"profile": "old-server"}}}
+    monkeypatch.setattr(fresh_backend, "cached_get", switch_and_return_old)
+    assert fresh_backend.config() == {"dl": {"profile": "old-server"}}
+    assert fresh_backend._config[1] == {"dl": {"profile": "new-server"}}
+
+    # Even if configure() interleaves during time.monotonic() right before the cache write, the lock blocks stale writes
+    fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://old2.test", "unshackle_api_key": "k" * 32})
+    monkeypatch.setattr(fresh_backend, "cached_get", lambda path, **kw: {"config": {"dl": {"profile": "old2"}}})
+    from unshacklarr import backend as backend_mod
+    real_monotonic = backend_mod.time.monotonic
+    switched = [False]
+    def monotonic_interleaving():
+        if not switched[0]:
+            switched[0] = True
+            fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://new2.test", "unshackle_api_key": "k" * 32})
+            fresh_backend._config = (real_monotonic(), {"dl": {"profile": "new2"}})
+        return real_monotonic()
+    monkeypatch.setattr(backend_mod.time, "monotonic", monotonic_interleaving)
+    assert fresh_backend.config() == {"dl": {"profile": "old2"}}
+    assert fresh_backend._config[1] == {"dl": {"profile": "new2"}}
+    monkeypatch.setattr(backend_mod.time, "monotonic", real_monotonic)
+
+    # Non-dict dl section in /api/config falls back cleanly to DownStream options instead of crashing
+    fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://list.test", "unshackle_api_key": "k" * 32})
+    monkeypatch.setattr(fresh_backend, "cached_get", lambda path, **kw: {"config": {"dl": ["bad"]}})
+    assert fresh_backend.dl_config() == {}
+    assert sync.sign_in_params({"service": "MLT", "options": {"--profile": "own"}}, {}, fresh_backend) == {"profile": "own"}
 
 
 def test_a_retry_goes_before_the_episodes_still_to_come(tmp_path, monkeypatch):

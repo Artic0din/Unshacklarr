@@ -697,9 +697,9 @@ def chosen_episodes(ids: list[int]):
 
 
 current = threading.local()  # the download attempt this thread works on: what trace() writes to
-# Episodes picked together wait for the one before them: episode id -> a card for Activity, meanwhile
-waiting: dict[int, dict] = {}
-unqueued: set[tuple[str | None, int]] = set()  # (job, episode) taken out of that job's queue from Activity: skipped when its turn comes
+# Episodes picked together wait for the one before them: its card's id (queued_id) -> a card for Activity, meanwhile
+waiting: dict[str, dict] = {}
+unqueued: set[tuple[str | None, str]] = set()  # (job, card id) taken out of that job's queue from Activity: skipped when its turn comes
 
 
 # A job's episode list, while it runs: an episode queued again is added to it, until the last is taken
@@ -965,10 +965,16 @@ def job_episodes(episodes: list, batch: str | None):
         yield ep
 
 
+def queued_id(sonarr: str | None, episode_id: int) -> str:
+    """A queued episode's card id: waiting-<episode> for the main Sonarr; another's name, in hex, before the episode
+    (two Sonarrs can use the same episode id, and a name in a URL as it is)."""
+    return f"waiting-{sonarr.encode().hex()}-{episode_id}" if sonarr else f"waiting-{episode_id}"
+
+
 def queued_card(ep: dict, show: dict, kind: str, batch: str | None, replace: bool = False, proxy: str = "",
                 video: dict | None = None, audio: str = "") -> dict:
     """An episode waiting its turn, as Activity shows it until its download starts."""
-    return {"id": f"waiting-{ep['id']}", "series": ep["series"]["title"], "tvdbId": ep["series"]["tvdbId"],
+    return {"id": queued_id((instance() or {}).get("name"), ep["id"]), "series": ep["series"]["title"], "tvdbId": ep["series"]["tvdbId"],
             "sxxeyy": f"S{ep['seasonNumber']:02}E{ep['episodeNumber']:02}", "service": season_page(show, ep["seasonNumber"])["service"], "kind": kind,
             "started": datetime.now(timezone.utc).isoformat(), "ended": None, "outcome": "running", "episodeId": ep["id"],
             "step": "queued", "live": {}, "tracks": [], "waiting": True, **({"batch": batch} if batch else {}),
@@ -983,35 +989,42 @@ def add_to_job(batch: str, ep: dict, show: dict, replace: bool = False, first: b
     """An episode into a running job's queue (queued again, retried): in its place if it was cancelled
     before its turn, else at the end, one download at a time; first: next, before the episodes still to come (a retry). False when the job took its last episode, or
     replaces files and this one doesn't (or the other way round): then it starts on its own."""
+    sonarr = (instance() or {}).get("name", "")
     with jobs_lock:
-        job = running_jobs.get(batch)
-        if not job or job["closed"] or bool(job.get("replace")) != replace or job.get("extra") is not None:
+        candidates = [
+            j for j in batch_jobs.get(batch, [])
+            if not j["closed"] and bool(j.get("replace")) == replace and j.get("extra") is None
+            and (j.get("sonarr") or "") == sonarr
+        ]
+        job = candidates[-1] if candidates else running_jobs.get(batch)
+        if (not job or job["closed"] or bool(job.get("replace")) != replace or job.get("extra") is not None
+                or (job.get("sonarr") or "") != sonarr):
             return False
-        if (batch, ep["id"]) in unqueued:
-            unqueued.discard((batch, ep["id"]))  # its turn has not come: it keeps its place
+        card = {**queued_card(ep, show, "manual", batch, replace, audio=job.get("audio") or ""), "paused": batch in paused_jobs}
+        if (batch, card["id"]) in unqueued:
+            unqueued.discard((batch, card["id"]))  # its turn has not come: it keeps its place
         elif first:
             job["episodes"].insert(job.get("at", 0), ep)
         else:
             job["episodes"].append(ep)
-        waiting[ep["id"]] = job["stubs"][ep["id"]] = {**queued_card(ep, show, "manual", batch, replace, audio=job.get("audio") or ""),
-                                                      "paused": batch in paused_jobs}
+        waiting[card["id"]] = job["stubs"][card["id"]] = card
         return True
 
 
-def take_out(episode_id: int) -> dict | None:
+def take_out(card_id: str) -> dict | None:
     """A queued episode out of its job's queue, its card returned (None: it has started). One step under the lock:
     the job loop, taking its turn, sees it still queued or taken out, never the card gone without the mark."""
     with jobs_lock:
-        card = waiting.get(episode_id)
+        card = waiting.get(card_id)
         if card is not None:
             batch = card.get("batch")
-            child = durable_child(batch, episode_id, card.get("instance"))
+            child = durable_child(batch, card["episodeId"], card.get("instance"))
             if child and (child.attempt_job_id or child.submission):
                 return None
             if batch and child and child.state in jobs.ACTIVE_CHILD_STATES:
                 job_store().cancel_child(batch, child.id, paused=batch in paused_jobs or pause_all_active)
-            waiting.pop(episode_id)
-            unqueued.add((batch, episode_id))
+            waiting.pop(card_id)
+            unqueued.add((batch, card_id))
     return card
 
 
@@ -3667,11 +3680,103 @@ def title_key(text: str) -> str:
     return re.sub(r"^the ", "", t)
 
 
+def _drop_yaml_proxy(value) -> bool:
+    try:
+        return urlparse(str(value)).username == "***"
+    except ValueError:
+        return True
+
+
+def sign_in_params(show: dict, config: dict, backend: Unshackle) -> dict:
+    """What picks a lookup's login and server: the series' profile, proxy and relay, over the profile and proxy of
+    unshackle.yaml's dl: (serve does not apply it). Its remote and server are not taken: only the series relays a lookup."""
+    try:
+        raw_dl = backend.dl_config()
+        dl_config = raw_dl if isinstance(raw_dl, dict) else {}
+    except UnshackleError as e:
+        if getattr(e, "retry_after", None):
+            raise
+        dl_config = {}
+    except (requests.RequestException, ValueError, KeyError):
+        dl_config = {}
+    specs = options.dl_specs()
+    by_flag = {s["flag"]: s.get("name") or options.name_of(s["flag"]) for s in specs} | {
+        s["short"]: s.get("name") or options.name_of(s["flag"]) for s in specs if s.get("short")
+    }
+    wanted = ("profile", "proxy", "no_proxy", "remote", "server")
+    yaml_wanted = ("profile", "proxy", "no_proxy")
+    yaml_global_raw = {k: v for k, v in dl_config.items() if not isinstance(v, dict)}
+    yaml_service_raw = dl_config.get(show["service"]) if isinstance(dl_config.get(show["service"]), dict) else {}
+    params: dict[str, object] = {}
+    proxy_winner: str | None = None
+    for raw in (yaml_global_raw, yaml_service_raw):
+        converted = {k: v for k, v in options.from_dl_config(raw, "").items() if k in yaml_wanted}
+        layer_no_proxy = bool(converted.get("no_proxy"))
+        layer_proxy = False
+        for k in yaml_wanted:
+            if k in raw and raw[k] in (None, False, ""):
+                params.pop(k, None)
+                continue
+            if k not in converted:
+                continue
+            if k == "proxy":
+                if _drop_yaml_proxy(converted[k]):
+                    params.pop("proxy", None)
+                    continue
+                if layer_no_proxy:
+                    continue
+                layer_proxy = True
+            elif k == "no_proxy" and not converted[k]:
+                params.pop("no_proxy", None)
+                continue
+            params[k] = converted[k]
+        if layer_no_proxy:
+            proxy_winner = "no_proxy"
+        elif layer_proxy:
+            proxy_winner = "proxy"
+    service_opts = ((config.get("service_defaults") or {}).get(show["service"]) or {}).get("options") or {}
+    for layer in (config.get("defaults") or {}, service_opts, show.get("options") or {}):
+        if not isinstance(layer, dict):
+            continue
+        layer_by_name: dict[str, tuple[str, object]] = {}
+        for flag, value in layer.items():
+            name = by_flag.get(flag) or options.name_of(flag)
+            if name in wanted:
+                layer_by_name[name] = (flag, value)
+        layer_flags: dict[str, object] = {}
+        for name, (flag, value) in layer_by_name.items():
+            if value in (None, False, ""):
+                params.pop(name, None)
+            else:
+                layer_flags[flag] = value
+        converted = options.to_params(layer_flags, specs)
+        layer_no_proxy = bool(converted.get("no_proxy"))
+        layer_proxy = False
+        for k in wanted:
+            if k not in converted:
+                continue
+            if k == "proxy" and layer_no_proxy:
+                continue
+            params[k] = converted[k]
+            if k == "proxy" and converted[k]:
+                layer_proxy = True
+        if layer_no_proxy:
+            proxy_winner = "no_proxy"
+        elif layer_proxy:
+            proxy_winner = "proxy"
+    if params.get("no_proxy") and "proxy" in params:
+        if proxy_winner == "proxy":
+            params.pop("no_proxy", None)
+        else:
+            params.pop("proxy", None)
+    return params
+
+
 def serve_params(show: dict, config: dict, backend: Unshackle | None = None) -> dict:
-    """A search's or listing's options: the series' profile, proxy and service options, as a download has them."""
-    dl, own = stacked(show, config)
-    params = {k: v for k, v in options.to_params(dl, options.dl_specs()).items() if k in ("profile", "proxy", "no_proxy", "remote", "server")}
-    if service := options.to_params(own, options.service_specs(service_entry(show["service"], config, backend))):
+    """A search's or listing's options: its sign-in options and the series' service options, as a download has them."""
+    backend = backend or backend_for(show["service"], config)
+    params = sign_in_params(show, config, backend)
+    if service := options.to_params(stacked(show, config)[1], options.service_specs(service_entry(show["service"], config, backend))):
         params["service_params"] = service
     return params
 
@@ -3694,7 +3799,8 @@ def programme_for(show: dict, ep: dict, config: dict, manual: bool = False) -> d
     if not pasted and not manual and time.time() - float(missed.get("at") or 0) < PROGRAMME_RETRY:
         raise Unmatched(missed.get("why") or "Not found on the service")  # searched less than a day ago: not again yet
     try:
-        return find_programme(show, ep, config, key, sxxeyy, pasted, backend_for(show["service"], config), serve_params(show, config))
+        backend = backend_for(show["service"], config)
+        return find_programme(show, ep, config, key, sxxeyy, pasted, backend, serve_params(show, config, backend))
     except Unmatched as e:
         if not pasted:
             with jobs_lock:
@@ -5406,10 +5512,10 @@ def sync(config: dict, settings: dict, episodes, manual: bool = False, replace: 
     if kind != "auto":  # picked by hand: the ones after the first show as queued in Activity
         for ep in episodes:
             show = series.get(ep["series"]["tvdbId"]) or {}
-            if show.get("service") and ep["id"] not in waiting:
+            if show.get("service") and (key := queued_id(job["sonarr"], ep["id"])) not in waiting:
                 with jobs_lock:
-                    waiting[ep["id"]] = job["stubs"][ep["id"]] = {**queued_card(ep, show, kind, batch, replace, proxy, video, audio),
-                                                                  **({"paused": True} if batch in paused_jobs else {})}  # picked up paused
+                    waiting[key] = job["stubs"][key] = {**queued_card(ep, show, kind, batch, replace, proxy, video, audio),
+                                                        **({"paused": True} if batch in paused_jobs else {})}  # picked up paused
     if batch:
         number_job(batch, kind == "retry")  # its place for a download slot: the order it was picked in (#10), a retry first
         with jobs_lock, capacity_lock:
@@ -5421,9 +5527,9 @@ def sync(config: dict, settings: dict, episodes, manual: bool = False, replace: 
         return run_episodes(config, settings, episodes, manual, replace, kind, batch, numbering, extra=extra)
     finally:
         with jobs_lock:
-            for episode_id in job["stubs"]:
-                waiting.pop(episode_id, None)
-                unqueued.discard((batch, episode_id))
+            for key in job["stubs"]:
+                waiting.pop(key, None)
+                unqueued.discard((batch, key))
         with jobs_lock:
             others = [j for j in batch_jobs.pop(batch, []) if j is not job] if batch else []
             last = not others
@@ -5777,11 +5883,12 @@ def run_episodes(config: dict, settings: dict, episodes: list, manual: bool, rep
 
     try:
         for ep in job_episodes(episodes, batch):
+            key = queued_id((instance() or {}).get("name"), ep["id"])
             with jobs_lock:  # its turn; add_to_job must not slip in between
-                if (waiting.get(ep["id"]) or {}).get("batch") == batch:  # its own stub, never another job's
-                    waiting.pop(ep["id"], None)
-                taken_out = (batch, ep["id"]) in unqueued
-                unqueued.discard((batch, ep["id"]))
+                if (waiting.get(key) or {}).get("batch") == batch:  # its own stub, never another job's
+                    waiting.pop(key, None)
+                taken_out = (batch, key) in unqueued
+                unqueued.discard((batch, key))
             if taken_out:
                 continue  # taken out of the queue
             durable = durable_child(batch, ep["id"], (instance() or {}).get("name"))

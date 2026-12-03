@@ -159,6 +159,12 @@ Every change worth knowing, newest first. The format follows
 
 ### Fixed
 
+- Searched and listed with the profile and proxy settings under `dl:` in `unshackle.yaml`, as downloads do, so the Episodes tab, programme searches and the daily service check no longer call a title or service unavailable that downloads reach. (#326)
+- Kept Settings › Services & Devices and Connections still while they load. The Services and Devices lists and Unshackle's status hold their place with grey rows under their loading line, the TMDB key's help and each subsection's address are there from the start, and on a phone a subsection's state has a row of its own, so nothing under them jumps when the answers come. (#390)
+- **An episode queued in two Sonarr instances under the same episode id has a queued card in each.** Activity listed
+  and counted only one, so the other could not be cancelled, and stopping one job or queuing the episode again could
+  take the other's card. Each card can now be cancelled on its own, from Activity or the API, before and after a
+  restart. The main Sonarr's queued cards keep the id `waiting-<episodeId>`. (#387)
 - **A Sonarr that answers with an error is no longer called unreachable.** A refused API key, an error status such as
   403 or 500, a missing `/api/v5` or a reply that is not JSON now says Sonarr refused or failed the request: in its
   health, the connection test, Sonarr requests, the header light (Failing), Settings and the down notification. A
@@ -176,6 +182,7 @@ Every change worth knowing, newest first. The format follows
   The first startup picked up legacy jobs queued after an empty staging run.
   Choosing to download the whole episode kept the requested audio language, including after a restart.
   A job stayed paused when Unshackle could not confirm that its download stopped. (#416)
+- Read "Part II" and "Pt II" in episode titles as part 2, so they no longer fit part 1 and two-part episodes find their own Sonarr episode. (#331)
 - Rejected malformed, all-expired, and anti-bot-only cookie imports before modifying saved cookie files, reporting the broken Netscape line number without exposing cookie values.
 - Sent the local Unshackle server's secret key with its startup health check, so local mode starts against Unshackle 7 instead of giving up after 90 s.
 - Stopped background work from starting the local Unshackle server again after DownStream shuts down, which left it running with nothing to stop it. (#341)
