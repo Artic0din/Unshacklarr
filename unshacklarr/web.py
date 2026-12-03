@@ -58,8 +58,24 @@ ALREADY_SET_UP = "DownStream is already set up. Sign in instead."
 WRONG_SETUP_CODE = "Wrong setup code. Find it in DownStream's startup log (docker logs downstream)."
 
 
-def sonarr_unreachable(error: Exception) -> str:
-    return f"Can't reach Sonarr. Check its address in Settings › Connections › Sonarr and that Sonarr is running, then try again. ({no_credentials(error)})"
+def sonarr_answered(error: Exception) -> bool:
+    """Whether Sonarr, or whatever is at its address, answered: an error status, a reply that is not JSON, or
+    sonarr_status's missing /api/v5. Not a connection failure, a timeout, nor an address requests refuses (a ValueError too)."""
+    if isinstance(error, requests.RequestException):
+        return error.response is not None or isinstance(error, requests.JSONDecodeError)
+    return isinstance(error, ValueError)
+
+
+def sonarr_failure(error: Exception, name: str = "") -> str:
+    """Why a request to Sonarr, or to the other Sonarr of that name, failed: refused or failed when it answered,
+    can't be reached when no answer came."""
+    who, detail = f"Sonarr {name}" if name else "Sonarr", no_credentials(error)
+    if not sonarr_answered(error):
+        return f"Sonarr {name} is unreachable: {detail}" if name else (
+            f"Can't reach Sonarr. Check its address in Settings › Connections › Sonarr and that Sonarr is running, then try again. ({detail})")
+    if isinstance(error, requests.HTTPError) and error.response.status_code == 401:
+        return f"{who} refused the API key. Copy it again from Sonarr's Settings › General, then try again."
+    return f"{who} answered with an error. Check its address and Sonarr's log, then try again. ({detail})"
 
 # Streaming sites, and the codes a service for each goes by in one Unshackle or another (HBO Max is MAX here,
 # HMAX there), best first: for a site no installed service names in its help, the first of them installed.
@@ -1129,7 +1145,7 @@ async def state(_):
     try:
         series = await sonarr_side
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e))
     cards = await asyncio.to_thread(run_cards) if sonarr_sync.RUNS_DIR.exists() else []
     authentication_entries = await asyncio.to_thread(authentication_services, service_entries)
     others, only_there = await asyncio.to_thread(sonarrs_of_series, {s["tvdbId"] for s in series})
@@ -2804,7 +2820,7 @@ def sonarr_health() -> dict:
     try:
         return {"ok": True, "version": sonarr_get_version()}
     except (requests.RequestException, ValueError) as e:
-        return {"ok": False, "error": sonarr_unreachable(e)}
+        return {"ok": False, "error": sonarr_failure(e), "answered": sonarr_answered(e)}
 
 
 def sonarr_get_version() -> str:
@@ -2824,7 +2840,7 @@ def other_sonarr_health(inst: dict) -> dict:
     try:
         return {"ok": True, "version": sonarr_status(inst["url"], inst["api_key"])}
     except (requests.RequestException, ValueError) as e:
-        return {"ok": False, "error": f"Sonarr {inst['name']} is unreachable: {no_credentials(e)}"}
+        return {"ok": False, "error": sonarr_failure(e, inst["name"]), "answered": sonarr_answered(e)}
 
 
 def check_health() -> None:
@@ -2845,7 +2861,8 @@ def check_health() -> None:
         if not (settings.get("events") or {}).get("down", True):
             continue
         if failures_in_a_row[name] == 2:
-            sonarr_sync.notify(settings, "error", f"{label} is unreachable", f"{state.get('error')}\nDownloads wait until it is back.")
+            sonarr_sync.notify(settings, "error", f"{label} answers with errors" if state.get("answered") else f"{label} is unreachable",
+                               f"{state.get('error')}\nDownloads wait until it is back.")
         elif was_down and state["ok"]:
             sonarr_sync.notify(settings, "success", f"{label} is back", "Downloads carry on.")
 
@@ -4429,7 +4446,7 @@ async def schedule(_):
     try:
         missing = await asyncio.to_thread(wanted)
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e))
     runs = await asyncio.to_thread(latest_runs)
     return web.json_response({
         "nextSync": next_sync(now).isoformat(),
@@ -4462,7 +4479,7 @@ async def calendar(request):
         ) if (ep.get("series") or {}).get("tvdbId") not in own]
         episodes += await asyncio.to_thread(sonarr_sync.broadcast_episodes, config, start, start + timedelta(days=days), plans)
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e))
     runs = await asyncio.to_thread(latest_runs)
     return web.json_response(await asyncio.to_thread(lambda: [  # each looks for its folder on the downloads mount
         d for ep in sorted(episodes, key=lambda e: e.get("airDateUtc") or "")
@@ -4925,7 +4942,7 @@ async def episodes(request):
     try:  # each episode with its file in one answer, not the files asked apart
         eps = await asyncio.to_thread(on_sonarr, inst, sonarr_sync.sonarr_get, "episode", seriesId=series_id, includeSubresources="episodeFile")
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e))
     return web.json_response([
         {**{k: e.get(k) for k in ("id", "seasonNumber", "episodeNumber", "title", "airDateUtc", "hasFile", "monitored")},
          "file": file_summary(e["episodeFile"]) if e.get("hasFile") and e.get("episodeFile") else None}
@@ -4994,7 +5011,7 @@ async def series_fresh(request):
     try:
         s = await asyncio.to_thread(sonarr_sync.sonarr_get, f"series/{int(request.match_info['series_id'])}")
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e)) from None
+        raise web.HTTPBadGateway(text=sonarr_failure(e)) from None
     kept = sonarr_sync._series_by_tvdb.get("", (0.0, {}))[1]
     if s.get("tvdbId") in kept:
         kept[s["tvdbId"]] = s  # the library kept here: the sync's labels say its new title too
@@ -5909,7 +5926,7 @@ async def probe(request):
     except UnshackleError as e:
         raise web.HTTPBadGateway(text=no_credentials(e))
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e))
 
 
 async def release_seen(request):
@@ -6063,7 +6080,7 @@ def cdm_refusal(ids: list[int]) -> str:
     try:
         episodes = sonarr_sync.chosen_episodes(ids)
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e))
     pages = [sonarr_sync.season_page(show, ep["seasonNumber"]) for ep in episodes if (show := shows.get(ep["series"]["tvdbId"]))]
     return next((lacking[p["service"]] for p in pages  # a device named for the season's service needs no mapping
                  if p["service"] in lacking and not sonarr_sync.stacked(p, config)[0].get("--cdm")), "")
@@ -6942,7 +6959,7 @@ def scan_upgrades_in(inst: dict | None, name: str, only: set | None = None) -> b
         return not failed
     except requests.RequestException as err:
         upgrade_scan["errors"] += 1
-        print(f"Upgrades: Sonarr is unreachable: {no_credentials(err)}", flush=True)
+        print(f"Upgrades: {sonarr_failure(err, name)}", flush=True)
         return False
     finally:
         upgrade_scan.update(running=False, series="")
@@ -7030,7 +7047,7 @@ def scan_languages() -> None:
                                                  "stopped": language_scan["stop"]}))
     except requests.RequestException as err:
         language_scan["errors"] += 1
-        print(f"Languages: Sonarr is unreachable: {no_credentials(err)}", flush=True)
+        print(f"Languages: {sonarr_failure(err)}", flush=True)
     finally:
         language_scan.update(running=False, series="")
 
@@ -7054,7 +7071,7 @@ async def languages_action(request):
             await asyncio.to_thread(sonarr_sync.sonarr_get, "system/status")
         except requests.RequestException as e:
             language_scan["running"] = False
-            raise web.HTTPBadGateway(text=sonarr_unreachable(e)) from None
+            raise web.HTTPBadGateway(text=sonarr_failure(e)) from None
         threading.Thread(target=scan_languages, daemon=True).start()
     return web.json_response({"running": language_scan["running"]})
 
@@ -7158,7 +7175,7 @@ def library_check(root: str, local: str) -> dict:
             return out
         files = sonarr_sync.sonarr_get("episodefile", seriesId=serie["id"])
     except requests.RequestException as e:
-        out["why"] = sonarr_unreachable(e)
+        out["why"] = sonarr_failure(e)
         return out
     if not files:
         out["why"] = "Sonarr has no episode file to try"
@@ -7277,7 +7294,7 @@ async def missing(request):
     try:
         items = await asyncio.to_thread(on_sonarr, inst, missing_of_managed, int(days) if days else None)
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e))
     return web.json_response({"items": items})
 
 
@@ -8150,7 +8167,7 @@ async def v1_start_download(request):
                 names = [found[x] for x in names]
             ids = await asyncio.to_thread(on_sonarr, inst, episode_ids_of, tvdb, names)
         except requests.RequestException as e:
-            raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+            raise web.HTTPBadGateway(text=sonarr_failure(e))
     if not ids or not isinstance(ids, list) or not all(type(i) is int and i > 0 for i in ids):
         raise web.HTTPBadRequest(text='Give "episodeIds", or "tvdbId" and "episodes" such as ["S01E02"]')
     if len(ids) > 100:
@@ -8360,7 +8377,7 @@ async def setup_restore(request):
         await asyncio.to_thread(sonarr_status, settings["sonarr_url"], settings["sonarr_api_key"])
         checks["sonarr"] = {"ok": True}
     except (requests.RequestException, ValueError) as e:
-        checks["sonarr"] = {"ok": False, "error": sonarr_unreachable(e)}
+        checks["sonarr"] = {"ok": False, "error": sonarr_failure(e)}
     try:
         await asyncio.to_thread(check_unshackle, settings)
         checks["unshackle"] = {"ok": True}
@@ -8401,8 +8418,6 @@ async def logout(request):
 
 def sonarr_status(url: str, key: str) -> str:
     r = requests.get(f"{url.rstrip('/')}/{sonarr_sync.SONARR_API}/system/status", headers={"X-Api-Key": key}, timeout=10)
-    if r.status_code == 401:
-        raise ValueError("Sonarr refused the API key")
     if r.status_code == 404:
         raise ValueError("Sonarr has no /api/v5 at this address: check its URL base, or update it to Sonarr 5")
     r.raise_for_status()
@@ -8441,8 +8456,9 @@ async def test_sonarr(request):
         raise web.HTTPBadRequest(text="Enter the API key to test this Sonarr")
     try:
         version = await asyncio.to_thread(sonarr_status, url, key)
-    except (requests.RequestException, ValueError) as e:
-        raise web.HTTPBadGateway(text=f"Can't reach Sonarr. Check its address and API key, and that Sonarr is running, then try again. ({no_credentials(e)})")
+    except (requests.RequestException, ValueError) as e:  # the setup tests here too, before there is a Settings to point to
+        raise web.HTTPBadGateway(text=sonarr_failure(e) if sonarr_answered(e) else
+                                 f"Can't reach Sonarr. Check its address and API key, and that Sonarr is running, then try again. ({no_credentials(e)})")
     return web.json_response({"version": version})
 
 
@@ -8516,7 +8532,7 @@ async def setup(request):
     try:
         await asyncio.to_thread(sonarr_status, settings["sonarr_url"], settings["sonarr_api_key"])
     except (requests.RequestException, ValueError) as e:
-        raise web.HTTPBadRequest(text=f"Could not reach Sonarr with these settings: {no_credentials(e)}")
+        raise web.HTTPBadRequest(text=sonarr_failure(e) if sonarr_answered(e) else f"Could not reach Sonarr with these settings: {no_credentials(e)}")
     if not settings["sonarr_downloads"]:
         raise web.HTTPBadRequest(text="Enter the downloads folder as Sonarr sees it")
     config["settings"] = settings
