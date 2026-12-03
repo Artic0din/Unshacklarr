@@ -31,71 +31,107 @@ const SIGN_IN_ACTIVE = ["authenticating", "waiting", "renewing", "repairing", "f
 const SIGN_IN_FINISHED = ["authenticated", "cancelled", "timed_out"];
 let setupSeq = 0;
 let setupListSeq = 0;  // the status or busy request the list on screen came from
-const setupAction = new Map();    // "service@backend" → { seq, cutoff } of the newest applied start or cancel
-const setupObserved = new Map();  // "service@backend" → { seq, state } from the newest poll that included it
-function setupState(key) {
-  return (S.authenticationSetups || []).find((item) => setupKey(item.service, item.backend) === key)?.state || null;
+const setupAction = new Map();         // "service@backend" → { seq, cutoff } of the newest applied start or cancel
+const setupObserved = new Map();       // "service@backend" → { seq, arrivedAt, state, raw } from the newest poll that included it
+const setupAuthCutoff = new Map();     // "service@backend" → setupSeq when authenticated arrived (blocks in-flight active polls)
+const setupActiveCleared = new Map();  // "service@backend" → action seq when an empty poll cleared an active attempt
+function setupEntry(key) {
+  return (S.authenticationSetups || []).find((item) => setupKey(item.service, item.backend) === key) || null;
 }
-function setupSuperseded(key, seq, kind, priorState = null) {
+function setupState(key) {
+  return setupEntry(key)?.state || null;
+}
+function setupSuperseded(key, seq, kind, priorError = null) {
   if (seq <= (setupAction.get(key)?.seq ?? 0)) return true;
   const observed = setupObserved.get(key);
-  if (!observed || observed.seq <= seq) return false;
-  if (kind === "cancel") return SIGN_IN_FINISHED.includes(observed.state);
-  return !(priorState === "error" && observed.state === "error");
+  if (!observed) return false;
+  if (kind === "cancel") return SIGN_IN_FINISHED.includes(observed.state) && (observed.seq > seq || observed.arrivedAt >= seq);
+  if (observed.seq <= seq) return false;
+  return !(priorError !== null && observed.raw === priorError);
 }
 /* A status or busy answer: not over a list asked later, nor over a start or cancel answer that came after it was asked,
-   except a one-time authenticated result completing an active attempt (the server removes it once reported). */
+   except a one-time authenticated result completing the current attempt (the server removes it once reported). */
 function takeSetups(setups, seq) {
-  const completesActive = (item) => item.state === "authenticated" && SIGN_IN_ACTIVE.includes(setupState(setupKey(item.service, item.backend)));
+  const completesCurrent = (item) => {
+    if (item.state !== "authenticated") return false;
+    const key = setupKey(item.service, item.backend), actionSeq = setupAction.get(key)?.seq ?? 0;
+    if (seq <= actionSeq) return false;
+    const state = setupState(key);
+    return SIGN_IN_ACTIVE.includes(state) || (state === null && setupActiveCleared.get(key) === actionSeq);
+  };
   if (seq < setupListSeq) {
-    const completed = setups.filter(completesActive);
+    const completed = setups.filter(completesCurrent);
     if (!completed.length) return;
     const keys = new Set(completed.map((item) => setupKey(item.service, item.backend)));
-    for (const item of completed) setupObserved.set(setupKey(item.service, item.backend), { seq: setupListSeq, state: item.state });
+    for (const item of completed) {
+      const key = setupKey(item.service, item.backend);
+      setupObserved.set(key, { seq: setupListSeq, arrivedAt: setupSeq, state: item.state, raw: JSON.stringify(item) });
+      setupAuthCutoff.set(key, setupSeq);
+      setupActiveCleared.delete(key);
+    }
     S.authenticationSetups = [...(S.authenticationSetups || []).filter((item) => !keys.has(setupKey(item.service, item.backend))), ...completed];
     return;
   }
   setupListSeq = seq;
-  const completedKeys = new Set(setups.filter(completesActive).map((item) => setupKey(item.service, item.backend)));
+  const completedKeys = new Set(setups.filter(completesCurrent).map((item) => setupKey(item.service, item.backend)));
+  const incomingByKey = new Map(setups.map((item) => [setupKey(item.service, item.backend), item]));
   const kept = (item) => {
     const key = setupKey(item.service, item.backend);
-    return !completedKeys.has(key) && (setupAction.get(key)?.cutoff ?? 0) >= seq;
+    if (completedKeys.has(key)) return false;
+    if ((setupAction.get(key)?.cutoff ?? 0) >= seq) return true;
+    const incoming = incomingByKey.get(key);
+    return setupState(key) === "authenticated" && (setupAuthCutoff.get(key) ?? 0) >= seq && Boolean(incoming && SIGN_IN_ACTIVE.includes(incoming.state));
   };
+  for (const prev of S.authenticationSetups || []) {
+    const key = setupKey(prev.service, prev.backend);
+    if (!incomingByKey.has(key) && !kept(prev) && SIGN_IN_ACTIVE.includes(prev.state)) {
+      setupActiveCleared.set(key, setupAction.get(key)?.seq ?? 0);
+    }
+  }
   for (const item of setups) {
-    if (!kept(item)) setupObserved.set(setupKey(item.service, item.backend), { seq, state: item.state });
+    if (!kept(item)) {
+      const key = setupKey(item.service, item.backend);
+      setupObserved.set(key, { seq, arrivedAt: setupSeq, state: item.state, raw: JSON.stringify(item) });
+      setupActiveCleared.delete(key);
+      if (item.state === "authenticated") setupAuthCutoff.set(key, setupSeq);
+      else setupAuthCutoff.delete(key);
+    }
   }
   S.authenticationSetups = [...setups.filter((item) => !kept(item)), ...(S.authenticationSetups || []).filter(kept)];
 }
 /* A start or cancel answer: not over a newer action, nor over a later poll that observed this attempt's outcome. */
-function takeSetup(setup, service, backend, seq, kind, priorState = null) {
+function takeSetup(setup, service, backend, seq, kind, priorError = null) {
   const key = setupKey(service, backend);
-  if (setupSuperseded(key, seq, kind, priorState)) return false;
+  if (setupSuperseded(key, seq, kind, priorError)) return false;
   setupAction.set(key, { seq, cutoff: setupSeq });
+  setupAuthCutoff.delete(key);
+  setupActiveCleared.delete(key);
   S.authenticationSetups = [...(S.authenticationSetups || []).filter((item) => item.service !== service || (item.backend || "") !== (backend || "")), setup];
   return true;
 }
 
 async function startServiceAuthentication(service, backend = "") {
-  const seq = ++setupSeq, key = setupKey(service, backend), priorState = setupState(key);
+  const seq = ++setupSeq, key = setupKey(service, backend), current = setupEntry(key);
+  const priorError = current?.state === "error" ? JSON.stringify(current) : null;
   try {
     const setup = await api(`/api/unshackle/authentication/${encodeURIComponent(service)}`, {
       method: "POST", body: JSON.stringify({ backend }),
     });
-    if (takeSetup(setup, service, backend, seq, "start", priorState)) renderServices();
+    if (takeSetup(setup, service, backend, seq, "start", priorError)) renderServices();
   } catch (error) {
-    if (!setupSuperseded(key, seq, "start", priorState)) toast(error.message, true);
+    if (!setupSuperseded(key, seq, "start", priorError)) toast(error.message, true);
   }
 }
 
 async function cancelServiceAuthentication(service, backend = "") {
-  const seq = ++setupSeq, key = setupKey(service, backend), priorState = setupState(key);
+  const seq = ++setupSeq, key = setupKey(service, backend);
   try {
     const setup = await api(`/api/unshackle/authentication/${encodeURIComponent(service)}`, {
       method: "DELETE", body: JSON.stringify({ backend }),
     });
-    if (takeSetup(setup, service, backend, seq, "cancel", priorState)) renderServices();
+    if (takeSetup(setup, service, backend, seq, "cancel")) renderServices();
   } catch (error) {
-    if (!setupSuperseded(key, seq, "cancel", priorState)) toast(error.message, true);
+    if (!setupSuperseded(key, seq, "cancel")) toast(error.message, true);
   }
 }
 

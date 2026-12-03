@@ -1038,6 +1038,9 @@ const source = [
   pick(services, /^let setupListSeq = .*$/m),
   pick(services, /^const setupAction = .*$/m),
   pick(services, /^const setupObserved = .*$/m),
+  pick(services, /^const setupAuthCutoff = .*$/m),
+  pick(services, /^const setupActiveCleared = .*$/m),
+  pick(services, /^function setupEntry\(.*?^\}/ms),
   pick(services, /^function setupState\(.*?^\}/ms),
   pick(services, /^function setupSuperseded\(.*?^\}/ms),
   pick(services, /^function takeSetups\(.*?^\}/ms),
@@ -1674,6 +1677,8 @@ WAITING = {"service": "PAIRED", "backend": "", "state": "waiting", "method": "pa
 SIGNED_IN = {"service": "PAIRED", "backend": "", "state": "authenticated", "method": "pairing"}
 CANCELLED = {"service": "PAIRED", "backend": "", "state": "cancelled", "method": "pairing"}
 ERRORED = {"service": "PAIRED", "backend": "", "state": "error", "failure": "network"}
+APP_ERRORED = {"service": "PAIRED", "backend": "", "state": "error", "failure": "application"}
+TIMED_OUT = {"service": "PAIRED", "backend": "", "state": "timed_out", "method": "pairing"}
 OTHER_WAITING = {"service": "OTHER", "backend": "", "state": "waiting", "method": "pairing", "prompt": "Other prompt"}
 
 
@@ -1700,6 +1705,9 @@ def test_a_poll_asked_while_a_sign_in_action_is_on_its_way_does_not_undo_its_ans
     (["start", "busy", [1, [SIGNED_IN]], "busy", [2, []], [0, STARTED]], ["Signed in with pairing", "Sign-in needed", "Sign-in needed"]),
     (["cancel", "busy", [1, [CANCELLED]], "busy", [2, []], [0, CANCELLED]], ["Sign-in cancelled", "Sign-in needed", "Sign-in needed"]),
     (["cancel", "busy", [1, [SIGNED_IN]], "busy", [2, []], [0, CANCELLED]], ["Signed in with pairing", "Sign-in needed", "Sign-in needed"]),
+    (["busy", "cancel", [0, [SIGNED_IN]], "busy", [2, []], [1, CANCELLED]], ["Signed in with pairing", "Sign-in needed", "Sign-in needed"]),
+    (["busy", "cancel", [0, [TIMED_OUT]], "busy", [2, []], [1, CANCELLED]], ["Pairing timed out", "Sign-in needed", "Sign-in needed"]),
+    (["busy", "cancel", [0, [CANCELLED]], "busy", [2, []], [1, CANCELLED]], ["Sign-in cancelled", "Sign-in needed", "Sign-in needed"]),
 ])
 def test_a_late_sign_in_answer_does_not_show_a_finished_attempt_running(steps, labels):
     assert sign_in_race([], *steps) == labels
@@ -1708,6 +1716,11 @@ def test_a_late_sign_in_answer_does_not_show_a_finished_attempt_running(steps, l
 def test_one_time_authenticated_poll_is_not_dropped_while_attempt_is_active():
     assert sign_in_race([], "status", "busy", [1, [WAITING]], [0, [SIGNED_IN]]) == ["Waiting for pairing approval", "Signed in with pairing"]
     assert sign_in_race([], "start", "busy", [0, STARTED], [1, [SIGNED_IN]]) == ["Signing in", "Signed in with pairing"]
+    assert sign_in_race([WAITING], "status", "busy", [1, []], [0, [SIGNED_IN]]) == ["Sign-in needed", "Signed in with pairing"]
+    assert sign_in_race([], "status", "busy", [0, [SIGNED_IN]], [1, [WAITING]]) == ["Signed in with pairing", "Signed in with pairing"]
+    assert sign_in_race([WAITING], "status", "cancel", "start", [1, CANCELLED], [2, STARTED], [0, [SIGNED_IN]]) == [
+        "Sign-in cancelled", "Signing in", "Signing in",
+    ]
 
 
 @pytest.mark.parametrize("poll", ["busy", "status", "load"])
@@ -1754,6 +1767,9 @@ def test_a_retry_shows_its_attempt_after_a_failed_one():
         "labels": ["Sign-in failed · network", "Sign-in failed · network"],
         "toasts": [["Unshackle did not answer", True]],
     }
+    assert sign_in_race([ERRORED], "start", "busy", [1, [APP_ERRORED]], [0, STARTED]) == [
+        "Sign-in failed · application", "Sign-in failed · application",
+    ]
 
 
 def test_service_identity_keeps_sign_in_methods_and_marks_a_primary_action_only_where_something_is_wrong():
