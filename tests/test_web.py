@@ -1032,10 +1032,13 @@ const source = [
   pick(services, /^const AUTH_FAILURE_LABELS = .*?;$/m),
   pick(services, /^function authenticationLabel\(.*?^\}/ms),
   pick(services, /^const setupKey = .*$/m),
+  pick(services, /^const SIGN_IN_ACTIVE = .*$/m),
+  pick(services, /^const SIGN_IN_FINISHED = .*$/m),
   pick(services, /^let setupSeq = .*$/m),
   pick(services, /^let setupListSeq = .*$/m),
   pick(services, /^const setupAction = .*$/m),
   pick(services, /^const setupObserved = .*$/m),
+  pick(services, /^function setupState\(.*?^\}/ms),
   pick(services, /^function setupSuperseded\(.*?^\}/ms),
   pick(services, /^function takeSetups\(.*?^\}/ms),
   pick(services, /^function takeSetup\(.*?^\}/ms),
@@ -1696,9 +1699,15 @@ def test_a_poll_asked_while_a_sign_in_action_is_on_its_way_does_not_undo_its_ans
     (["start", "busy", [1, [SIGNED_IN]], [0, STARTED]], ["Signed in with pairing", "Signed in with pairing"]),
     (["start", "busy", [1, [SIGNED_IN]], "busy", [2, []], [0, STARTED]], ["Signed in with pairing", "Sign-in needed", "Sign-in needed"]),
     (["cancel", "busy", [1, [CANCELLED]], "busy", [2, []], [0, CANCELLED]], ["Sign-in cancelled", "Sign-in needed", "Sign-in needed"]),
+    (["cancel", "busy", [1, [SIGNED_IN]], "busy", [2, []], [0, CANCELLED]], ["Signed in with pairing", "Sign-in needed", "Sign-in needed"]),
 ])
 def test_a_late_sign_in_answer_does_not_show_a_finished_attempt_running(steps, labels):
     assert sign_in_race([], *steps) == labels
+
+
+def test_one_time_authenticated_poll_is_not_dropped_while_attempt_is_active():
+    assert sign_in_race([], "status", "busy", [1, [WAITING]], [0, [SIGNED_IN]]) == ["Waiting for pairing approval", "Signed in with pairing"]
+    assert sign_in_race([], "start", "busy", [0, STARTED], [1, [SIGNED_IN]]) == ["Signing in", "Signed in with pairing"]
 
 
 @pytest.mark.parametrize("poll", ["busy", "status", "load"])
@@ -1735,8 +1744,16 @@ def test_superseded_action_failure_does_not_toast_after_a_newer_success():
 
 def test_a_retry_shows_its_attempt_after_a_failed_one():
     assert sign_in_race([], "start", [0, None], "start", [1, STARTED]) == ["Sign-in needed", "Signing in"]
-    # a poll asked after the click still showed the earlier attempt's error: the next one shows the new attempt
-    assert sign_in_race([ERRORED], "start", "busy", [1, [ERRORED]], [0, STARTED], "busy", [2, [WAITING]])[-1] == "Waiting for pairing approval"
+    assert sign_in_race([ERRORED], "start", "busy", [1, [ERRORED]], [0, STARTED], "busy", [2, [WAITING]]) == [
+        "Sign-in failed · network", "Signing in", "Waiting for pairing approval",
+    ]
+    assert sign_in_race([ERRORED], "cancel", "start", "busy", [2, [ERRORED]], [0, CANCELLED], [1, STARTED]) == [
+        "Sign-in failed · network", "Sign-in cancelled", "Signing in",
+    ]
+    assert sign_in_race([ERRORED], "start", "busy", [1, [ERRORED]], [0, None], toasts=True) == {
+        "labels": ["Sign-in failed · network", "Sign-in failed · network"],
+        "toasts": [["Unshackle did not answer", True]],
+    }
 
 
 def test_service_identity_keeps_sign_in_methods_and_marks_a_primary_action_only_where_something_is_wrong():
