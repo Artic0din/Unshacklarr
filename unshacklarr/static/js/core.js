@@ -193,16 +193,39 @@ async function responseError(response) {
   const detail = (await response.text()).trim();
   const reason = response.statusText ? `: ${response.statusText}` : "";
   const safeDetail = detail && !/^\s*</.test(detail) ? detail
-    .replace(/\/\/[^/\s]+@/g, (m) => {
-      const seg = m.slice(2, -1), q = seg.indexOf("?");
-      const beforeQ = q >= 0 ? seg.slice(0, q) : seg;
-      return q >= 0 && !beforeQ.includes("@") && (!beforeQ.includes(":") || beforeQ.startsWith("[")) ? m : "//***@";
+    .replace(/\/\/([^/\s]+)@((?:[^\s"<>\\]|\\(?!"))*)/g, (m, seg, after) => {
+      const q = seg.indexOf("?");
+      if (q >= 0) {
+        const beforeQ = seg.slice(0, q);
+        if (!beforeQ.includes("@") && (!beforeQ.includes(":") || beforeQ.startsWith("["))) return m;
+        const head = after.split("?", 1)[0];
+        if (head.includes("&") || head.includes("=")) return "//***" + after.slice(after.replace(/[.,;:!?)'"\]]+$/, "").length);
+      }
+      return `//***@${after}`;
+    })
+    .replace(/([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret)=)([^&#\s"<>]+)/gi, (_, prefix, val) => {
+      let parens = 0, brackets = 0;
+      for (const ch of val) {
+        if (ch === ")") parens++; else if (ch === "(") parens--;
+        else if (ch === "]") brackets++; else if (ch === "[") brackets--;
+      }
+      let end = val.length;
+      while (end > 0) {
+        const ch = val[end - 1];
+        if (".,;:!?'".includes(ch) || ch === '"') end--;
+        else if (ch === ")" && parens > 0) { parens--; end--; }
+        else if (ch === "]" && brackets > 0) { brackets--; end--; }
+        else break;
+      }
+      return end ? `${prefix}***${val.slice(end)}` : `${prefix}***`;
     })
     .replace(/\b(Authorization:[ \t]*(?:Bearer|Basic)[ \t]+|(?:X-Api-Key|X-Secret-Key|Api-Key):[ \t]*)\S+|\b((?:Set-)?Cookie:)[ \t]*[^\r\n]+/gi,
       (_, authorization, cookie) => `${(authorization || cookie).trimEnd()} ***`)
-    .replace(/(?<=\S)\?(?![\s"<>]|$)(?!(?:[!?'",;)\]])+(?:[\s"<>]|$))(?:[^\s"<>\\]|\\(?!"))*/g,
-      (t) => t.slice(t.replace(/[.,;:!?)'"\]]+$/, "").length))
-    .replace(/(?<![^\s"'<>([#])([^\s"'<>([#][^\s"<>#]*)(#(?:[^\s"<>\\]|\\(?!"))*)/g,
+    .replace(/(?<=\S)\?(?:[^\s"<>\\]|\\(?!"))+/g, (t) => {
+      const core = t.replace(/[.,;:!?)'"\]]+$/, "");
+      return core ? t.slice(core.length) : t;
+    })
+    .replace(/(?<![^\s"<>#])([^\s"<>#]+)(#(?:[^\s"<>\\]|\\(?!"))*)/g,
       (m, prefix, frag) => (!prefix.includes("/") && !frag.includes("=") ? m : prefix + frag.slice(frag.replace(/[.,;:!?)'"\]]+$/, "").length))) : "";
   // the cause alone when the server gives one: leading with "answered HTTP 403" pushes it out of a narrow field
   const error = new Error(safeDetail ? tr(safeDetail) : tr(`DownStream answered HTTP ${response.status}${reason}. Try again.`));

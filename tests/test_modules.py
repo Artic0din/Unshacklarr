@@ -222,12 +222,17 @@ def test_public_errors_keep_a_question_ending_prose(message):
 
 
 def test_public_url_rules_are_linear():
+    from unshacklarr.files import mask_credentials
     start = time.monotonic()
     no_credentials("a/" * 50000 + " " + "c#" * 50000 + " " + "x" * 50000)
+    no_credentials("?" * 50000 + " a?" + "!" * 50000 + " " + "a'" * 25000)
+    mask_credentials("?token=a" + ")" * 50000)
     assert time.monotonic() - start < 1
     assert display_argument("http://user:1234?pass@proxy:8080") == "http://***@proxy:8080"
     assert display_argument("http://user:pa'ss)1@proxy:8080") == "http://***@proxy:8080"
     assert no_credentials("http://user:pa'ss)1@proxy:8080/seg.mp4?hdnea=fixture") == "http://***@proxy:8080/seg.mp4"
+    assert "secret" not in no_credentials("https://example.com:8443?email=a@b&sig=secret")
+    assert "secret" not in no_credentials("http://u:p@host?mail=a@b.com/x&sig=secret")
 
 
 def test_local_paths_error_redacts_long_signed_query_before_slicing(tmp_path, monkeypatch):

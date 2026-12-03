@@ -2054,7 +2054,7 @@ def test_browser_response_errors_redact_sensitive_detail():
 const tr = (text) => text;
 ''' + function + r'''
 const privateValue = "not-for-display-123";
-const body = `Wrong password: retry\nGET /callback?access_token=${privateValue}\nX-Secret-Key: ${privateValue}\nhttp://:${privateValue}@example.invalid`;
+const body = `Wrong password: retry\nGET /callback?access_token=${privateValue}\nDetached ?token=${privateValue} &api-key=${privateValue}\nhttps://example.com:8443?email=a@b&sig=${privateValue}\nX-Secret-Key: ${privateValue}\nhttp://:${privateValue}@example.invalid`;
 const response = { status: 401, statusText: "Unauthorized", text: async () => body };
 responseError(response).then((error) => console.log(JSON.stringify({
   message: error.message,
@@ -2068,7 +2068,10 @@ responseError(response).then((error) => console.log(JSON.stringify({
     result = json.loads(run.stdout)
     assert result["privateValue"] not in result["message"]
     assert result["privateValue"] not in result["detail"]
-    assert "access_token=***" in result["detail"]
+    assert "GET /callback\n" in result["detail"]
+    assert "token=***" in result["detail"]
+    assert "api-key=***" in result["detail"]
+    assert "sig=" not in result["detail"]
     assert "X-Secret-Key: ***" in result["detail"]
     assert "http://***@example.invalid" in result["detail"]
     assert result["control"].startswith("Wrong password: retry")
