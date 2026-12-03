@@ -99,13 +99,16 @@ const uStatus = { replaceChildren: (...kids) => {
 currentEl.parentNode = uStatus;
 const stub = { replaceChildren() {}, querySelector: () => null };
 const healthCalls = [];
-let failFullCount = 0, failRestart = false, statusReply = { unshackle: { ok: true }, authentication: {} };
+const uxRunWrites = [];
+const uxRun = { replaceChildren(...nodes) { uxRunWrites.push(nodes); } };
+let failFullCount = 0, partialFullCount = 0, failRestart = false, statusReply = { unshackle: { ok: true }, authentication: {} };
 let rejectStaleFull;
 const ctx = {
   S: { config: { settings: {} } },
   CLEAR_CACHE_WHY: "",
   document: { hidden: false },
   $: (sel) => (sel === "#u-status" ? uStatus
+    : sel === "#ux-run" ? uxRun
     : sel === "#u-status > .loading" ? (currentEl?.loading ? currentEl : null)
     : sel === "#u-status > .loading:not([data-restarting])" ? (currentEl?.loading && !currentEl.dataset?.restarting ? currentEl : null)
     : sel === "#u-status > .failed" ? (currentEl?.failed ? currentEl : null)
@@ -130,6 +133,17 @@ const ctx = {
     if (path === "/api/status?full=1") {
       if (rejectStaleFull === "hold") return new Promise((_, rej) => { rejectStaleFull = rej; });
       if (failFullCount > 0) { failFullCount -= 1; throw new Error("secret://internal:9999/503"); }
+      if (partialFullCount > 0) {
+        partialFullCount -= 1;
+        return {
+          ...statusReply,
+          unshackle: {
+            ...statusReply.unshackle,
+            error: "env check timed out",
+            caps: [{ name: "Dashboard", ok: true }],
+          },
+        };
+      }
       return {
         ...statusReply,
         unshackle: {
@@ -192,6 +206,28 @@ vm.runInContext(
   await ctx.restartUnshackle();
   const restartSequence = writes.slice(beforeRestart).map((w) => w[0]?.loading || w[0]?.failed || "status");
 
+  // 5. Partial full 200 (ok:true without tools) clears initial skeleton without looping; next routine poll hydrates tools.
+  vm.runInContext("unshackleDetails = null; unshackleDrawn = false;", ctx);
+  currentEl = { loading: "Checking Unshackle…", dataset: {}, parentNode: uStatus };
+  statusReply = { unshackle: { ok: true, mode: "remote" }, authentication: {} };
+  const callsBeforePartial = healthCalls.length;
+  partialFullCount = 1;
+  await ctx.refreshHealth(true);
+  await new Promise((r) => setTimeout(r, 0));
+  const partialCalls = healthCalls.slice(callsBeforePartial);
+  const partialClearedSkeleton = !currentEl?.loading && JSON.stringify(writes.at(-1)).includes("Supports: 1 of 1");
+  await ctx.refreshHealth(false);
+  await new Promise((r) => setTimeout(r, 0));
+  const hydratedAfterPartial = JSON.stringify(writes.at(-1)).includes("Tools: all 1 required ones found");
+
+  // 6. After full hydration, an ok:false outage followed by a healthy routine poll keeps caps (Supports + remote View log).
+  statusReply = { unshackle: { ok: false, mode: "remote", error: "down" }, authentication: {} };
+  await ctx.refreshHealth(false);
+  statusReply = { unshackle: { ok: true, mode: "remote" } };
+  await ctx.refreshHealth(false);
+  const keptCapsAfterOutage = JSON.stringify(writes.at(-1)).includes("Supports: 1 of 1")
+    && JSON.stringify(uxRunWrites.at(-1)).includes("View log");
+
   console.log(JSON.stringify({
     initialError,
     toolsHydrated: afterSecondPollJson.includes("Tools: all 1 required ones found") && afterSecondPollJson.includes("Ep 2"),
@@ -199,6 +235,10 @@ vm.runInContext(
     recoveredFromDown,
     keptRestarting,
     restartSequence,
+    partialCalls,
+    partialClearedSkeleton,
+    hydratedAfterPartial,
+    keptCapsAfterOutage,
   }));
 })();
 """, str(JS / "settings-services.js"), str(JS / "schedule.js"))
@@ -209,6 +249,10 @@ vm.runInContext(
         "recoveredFromDown": True,
         "keptRestarting": True,
         "restartSequence": ["Restarting Unshackle…", "Checking Unshackle…", "unshackle serve is unreachable"],
+        "partialCalls": ["/api/status?full=1"],
+        "partialClearedSkeleton": True,
+        "hydratedAfterPartial": True,
+        "keptCapsAfterOutage": True,
     }
 
 
