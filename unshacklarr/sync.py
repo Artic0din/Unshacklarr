@@ -3670,10 +3670,26 @@ def title_key(text: str) -> str:
 def sign_in_params(show: dict, config: dict, backend: Unshackle) -> dict:
     """What picks a lookup's login and server: the series' profile, proxy and relay, over the profile and proxy of
     unshackle.yaml's dl: (serve does not apply it). Its remote and server are not taken: only the series relays a lookup."""
-    defaults = options.from_dl_config(backend.dl_config(), show["service"])
-    own = options.to_params(stacked(show, config)[0], options.dl_specs())
-    return ({k: v for k, v in defaults.items() if k in ("profile", "proxy", "no_proxy")}
-            | {k: v for k, v in own.items() if k in ("profile", "proxy", "no_proxy", "remote", "server")})
+    try:
+        dl_config = backend.dl_config() or {}
+    except (UnshackleError, requests.RequestException, ValueError):
+        dl_config = {}
+    dl = stacked(show, config)[0]
+    defaults = options.from_dl_config(dl_config, show["service"])
+    own = options.to_params(dl, options.dl_specs())
+    seeded = {k: v for k, v in defaults.items() if k in ("profile", "proxy", "no_proxy")}
+    if "proxy" in seeded and urlparse(str(seeded["proxy"])).username == "***":
+        seeded.pop("proxy", None)
+    svc_cfg = dl_config.get(show["service"])
+    if isinstance(svc_cfg, dict) and seeded.get("no_proxy") and svc_cfg.get("proxy") and not svc_cfg.get("no_proxy"):
+        seeded.pop("no_proxy", None)
+    if seeded.get("no_proxy"):
+        seeded.pop("proxy", None)
+    if dl.get("--no-proxy") is False or "proxy" in own:
+        seeded.pop("no_proxy", None)
+    if own.get("no_proxy"):
+        seeded.pop("proxy", None)
+    return seeded | {k: v for k, v in own.items() if k in ("profile", "proxy", "no_proxy", "remote", "server")}
 
 
 def serve_params(show: dict, config: dict, backend: Unshackle | None = None) -> dict:
@@ -3703,7 +3719,8 @@ def programme_for(show: dict, ep: dict, config: dict, manual: bool = False) -> d
     if not pasted and not manual and time.time() - float(missed.get("at") or 0) < PROGRAMME_RETRY:
         raise Unmatched(missed.get("why") or "Not found on the service")  # searched less than a day ago: not again yet
     try:
-        return find_programme(show, ep, config, key, sxxeyy, pasted, backend_for(show["service"], config), serve_params(show, config))
+        backend = backend_for(show["service"], config)
+        return find_programme(show, ep, config, key, sxxeyy, pasted, backend, serve_params(show, config, backend))
     except Unmatched as e:
         if not pasted:
             with jobs_lock:

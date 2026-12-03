@@ -6641,25 +6641,32 @@ def test_a_programme_search_and_listing_sign_in_as_unshackle_yaml_says(tmp_path,
     # #326: serve does not apply unshackle.yaml's dl:, so a lookup sent without it used another account, or no proxy
     sync = load(tmp_path, monkeypatch)
     asked = []
+    resolves = 0
 
     class Serve:
         def services(self):
             return []
 
         def dl_config(self):
-            return {"profile": "yaml", "proxy": "http://yaml:3128", "remote": True, "server": "far", "quality": 1080,
-                    "iP": {"no_proxy": True}}
+            return {"profile": "yaml", "proxy": "http://yaml:3128", "remote": True, "server": "far", "quality": 1080}
 
         def call(self, method, path, json=None):
             asked.append(json)
             return {"results": [{"id": "p", "title": "Wonder"}]} if path == "/api/search" else {"titles": [{"type": "movie", "name": "Wonder"}]}
-    monkeypatch.setattr(sync, "backend_for", lambda tag, config=None: Serve())
+
+    def resolve(tag, config=None):
+        nonlocal resolves
+        resolves += 1
+        return Serve()
+
+    monkeypatch.setattr(sync, "backend_for", resolve)
     ep = {"id": 1, "seasonNumber": 2026, "episodeNumber": 1, "title": "Wonder", "airDate": "2026-01-01"}
 
     sync.programme_for({"service": "iP", "programmes": True}, ep, {}, True)
 
     sent = [{k: v for k, v in p.items() if k not in ("service", "query", "title_id")} for p in asked]
-    assert sent == [{"profile": "yaml", "proxy": "http://yaml:3128", "no_proxy": True}] * 2  # never its relay, nor its quality
+    assert sent == [{"profile": "yaml", "proxy": "http://yaml:3128"}] * 2  # never its relay, nor its quality
+    assert resolves == 1  # backend_for resolved once for both the search and its serve_params
 
 
 def test_the_series_own_profile_and_proxy_win_over_unshackle_yaml(tmp_path, monkeypatch):
@@ -6668,7 +6675,25 @@ def test_the_series_own_profile_and_proxy_win_over_unshackle_yaml(tmp_path, monk
     config = {"defaults": {"--proxy": "http://every:3128"}, "service_defaults": {"MLT": {"options": {"--remote": True, "--server": "far"}}}}
     show = {"service": "MLT", "title": "x", "options": {"--profile": "mine"}}
 
-    assert sync.serve_params(show, config) == {"profile": "mine", "proxy": "http://every:3128", "no_proxy": True, "remote": True, "server": "far"}
+    # DownStream's --proxy clears YAML's no_proxy so the chosen proxy is actually used
+    assert sync.serve_params(show, config) == {"profile": "mine", "proxy": "http://every:3128", "remote": True, "server": "far"}
+    # Explicit --no-proxy: False clears YAML's no_proxy without adding a proxy
+    assert sync.serve_params({"service": "MLT", "options": {"--no-proxy": False}}, {}) == {"profile": "yaml"}
+
+    # Reverse direction: DownStream's --no-proxy drops YAML's proxy instead of sending both
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: {"profile": "yaml", "proxy": "http://yaml:3128"})
+    assert sync.serve_params({"service": "MLT", "options": {"--no-proxy": True}}, {}) == {"profile": "yaml", "no_proxy": True}
+
+    # Per-service no_proxy in YAML drops global YAML proxy; redacted YAML proxy credentials are not sent
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: {"profile": "yaml", "proxy": "http://***@proxy.example:3128", "iP": {"no_proxy": True}})
+    assert sync.serve_params({"service": "MLT"}, {}) == {"profile": "yaml"}
+    assert sync.serve_params({"service": "iP"}, {}) == {"profile": "yaml", "no_proxy": True}
+
+    # Unreachable /api/config (e.g. remote-only serve 404) or None dl_config falls back to DownStream's own options
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: (_ for _ in ()).throw(sync.UnshackleError("404")))
+    assert sync.serve_params(show, config) == {"profile": "mine", "proxy": "http://every:3128", "remote": True, "server": "far"}
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: None)
+    assert sync.serve_params(show, config) == {"profile": "mine", "proxy": "http://every:3128", "remote": True, "server": "far"}
 
 
 def test_a_retry_goes_before_the_episodes_still_to_come(tmp_path, monkeypatch):

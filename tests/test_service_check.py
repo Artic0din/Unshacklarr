@@ -857,7 +857,7 @@ def test_every_request_signs_in_as_unshackle_yaml_says_but_never_relays(check, m
     check.run_check(NOW)
 
     sent = {(p["service"], p.get("profile"), p.get("proxy"), p.get("no_proxy")) for _, _, p in check.serve.calls}
-    assert sent == {("RTLP", "yaml", "http://yaml:3128", True), ("MLT", "yaml", "http://yaml:3128", None)}
+    assert sent == {("RTLP", "yaml", None, True), ("MLT", "yaml", "http://yaml:3128", None)}
     assert all("remote" not in p and "server" not in p for _, _, p in check.serve.calls)
 
 
