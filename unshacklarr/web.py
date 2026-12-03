@@ -5041,18 +5041,23 @@ def tmdb_episodes(tmdb_id: int) -> list[dict]:
     return list(episodes.values())
 
 
-ROMAN_PARTS = {numeral: str(n) for n, numeral in enumerate(
-    "i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx".split(), 1)}
-PART_NUMBER = re.compile(rf"\b(?:part|pt) (\d+|{'|'.join(ROMAN_PARTS)})\b")
+NUMBER_WORDS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+                "seventeen eighteen nineteen twenty").split()
+PART_WORDS = {**{numeral: str(n) for n, numeral in enumerate(
+    "i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx".split(), 1)},
+    **{word: str(n) for n, word in enumerate(NUMBER_WORDS, 1)}}
+PART_NUMBER = re.compile(
+    rf"\b(?:part|pt) (\d+|{'|'.join(w for w in PART_WORDS if w != 'twenty')}"
+    rf"|twenty(?! (?:{'|'.join(NUMBER_WORDS[:9])})\b))\b")
 
 
 def plain_title(text: str) -> str:
     """A title to compare: no accents, case, punctuation or "(1/2)"; TVDB's part "(2)" as the services write it, "part 2"
-    (one or two digits: "Special (2023)" is a year, left as it is), and so "Pt II" or "Part II" too (not "Malcolm X")."""
+    (one or two digits: "Special (2023)" is a year, left as it is), and so "Pt II", "Part II", or "Part Two" too (not "Malcolm X")."""
     text = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
     text = re.sub(r"\(\s*(\d{1,2})\s*\)\s*$", r" part \1", re.sub(r"\(\s*\d+\s*/\s*\d+\s*\)", "", text).rstrip())
     text = re.sub(r"[^a-z0-9]+", " ", text).strip()
-    return PART_NUMBER.sub(lambda m: f"part {ROMAN_PARTS.get(m[1], m[1])}", text)
+    return PART_NUMBER.sub(lambda m: f"part {PART_WORDS.get(m[1], m[1])}", text)
 
 
 GENERIC_TITLE = re.compile(r"(tba|tbd|tbc|episode|episodio|folge|aflevering|emission)( \d+)?")  # MyTF1's "Émission 7" too
@@ -5133,8 +5138,6 @@ def tvdb_titles(tvdb_id: int) -> dict[str, str]:
 
 
 TITLE_NUMBER = re.compile(r"(?:^|\D)(\d+)$")  # a plain title's last number: "… part 2", "… episode 2", "… 2"
-NUMBER_WORDS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
-                "seventeen eighteen nineteen twenty").split()
 # "… part two" ends a number too; after a tens word ("twenty one", 21) it is no number of its own
 TITLE_NUMBER_WORD = re.compile(rf"(?:^|\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety) | )({'|'.join(NUMBER_WORDS)})$")
 

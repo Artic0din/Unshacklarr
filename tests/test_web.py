@@ -7104,7 +7104,11 @@ def test_a_roman_part_number_counts_as_the_digit():
     numerals = "I II III IV V VI VII VIII IX X XI XII XIII XIV XV XVI XVII XVIII XIX XX".split()
     assert [last_number(plain_title(f"The Finale Part {n}")) for n in numerals] == list(range(1, 21))
     assert plain_title("No Way Out, Part II: The Evilution of Frank") == plain_title("No Way Out, Part 2: The Evilution of Frank")
-    # a roman-looking word after anything but "part" stays a word
+    assert same_title(plain_title("Home Part V"), plain_title("Home Part Five"))
+    assert same_title(plain_title("Home Pt II"), plain_title("Home Part Two"))
+    assert plain_title("Part I: One Day") == "part 1 one day"
+    assert plain_title("The Finale Part Twenty One") == "the finale part twenty one"
+    # a roman-looking word after anything but "part" or "pt" stays a word
     assert plain_title("Malcolm X") == "malcolm x" and last_number(plain_title("Who Am I")) is None
 
 
