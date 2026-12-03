@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import requests
 import responses
 from aiohttp import client_exceptions
 
@@ -9773,6 +9774,100 @@ def test_the_sonarr_check_reads_api_v5_and_names_a_sonarr_too_old_for_it(tmp_pat
     responses.get("http://four:8989/api/v5/system/status", status=404)  # Sonarr 4 has no /api/v5
     with pytest.raises(ValueError, match="no /api/v5 at this address"):
         web.sonarr_status("http://four:8989", "k")
+
+
+OTHER_SONARR = {"name": "4k", "url": "http://admin:hunter2@four:8989", "api_key": "k"}
+NO_ANSWER = [requests.ConnectionError("Connection refused"), requests.ConnectTimeout("Connect timed out"),
+             requests.ReadTimeout("Read timed out")]
+
+
+@pytest.mark.parametrize("answer, said", [
+    ({"status": 401}, ["refused the API key"]),
+    ({"status": 403}, ["answered with an error", "403"]),
+    ({"status": 500}, ["answered with an error", "500"]),
+    ({"body": "<html>Sign in</html>"}, ["answered with an error"]),  # not JSON: something answered at its address
+    ({"status": 404}, ["answered with an error", "no /api/v5"]),
+])
+@responses.activate
+def test_a_sonarr_that_answers_with_an_error_is_not_called_unreachable(tmp_path, monkeypatch, answer, said):
+    monkeypatch.setenv("SONARR_URL", "http://sonarr:8989")
+    web = reloaded_web(tmp_path, monkeypatch)
+    for url in ("http://sonarr:8989", OTHER_SONARR["url"]):
+        responses.get(f"{url}/api/v5/system/status", **answer)
+    for state, who in ((web.sonarr_health(), "Sonarr"), (web.other_sonarr_health(OTHER_SONARR), "Sonarr 4k")):
+        error = state["error"]
+        assert state["ok"] is False and state.get("answered") is True, state
+        assert who in error and all(s in error for s in said), error
+        assert "unreachable" not in error.lower() and "can't reach" not in error.lower(), error
+        assert "hunter2" not in error, error
+        if answer.get("status") != 401:
+            assert "API key" not in error, error  # an error status, not a credentials problem
+
+
+@pytest.mark.parametrize("failure", NO_ANSWER)
+@responses.activate
+def test_a_sonarr_that_does_not_answer_is_still_unreachable(tmp_path, monkeypatch, failure):
+    monkeypatch.setenv("SONARR_URL", "http://sonarr:8989")
+    web = reloaded_web(tmp_path, monkeypatch)
+    for url in ("http://sonarr:8989", OTHER_SONARR["url"]):
+        responses.get(f"{url}/api/v5/system/status", body=failure)
+    main, other = web.sonarr_health(), web.other_sonarr_health(OTHER_SONARR)
+    assert main["ok"] is False and main.get("answered") is False and "Can't reach Sonarr" in main["error"], main
+    assert other["ok"] is False and other.get("answered") is False and "Sonarr 4k is unreachable" in other["error"], other
+    assert "hunter2" not in other["error"]
+
+
+@pytest.mark.parametrize("answer, said, unsaid", [
+    ({"status": 401}, "refused the API key", "can't reach"),
+    ({"status": 500}, "500", "can't reach"),
+    ({"body": NO_ANSWER[0]}, "Can't reach Sonarr", "answered"),
+    ({"body": NO_ANSWER[2]}, "Can't reach Sonarr", "answered"),
+])
+@responses.activate
+def test_a_sonarr_request_and_the_connection_test_tell_a_refusal_from_no_answer(tmp_path, monkeypatch, answer, said, unsaid):
+    import asyncio
+    from aiohttp.test_utils import TestClient, TestServer
+    monkeypatch.setenv("SONARR_URL", "http://sonarr:8989")
+    web = reloaded_web(tmp_path, monkeypatch)
+    web.write_config({**web.read_config(), "auth": {"password": web.hash_password("password1"), "secret": "s1"}})
+    responses.get("http://sonarr:8989/api/v5/system/status", **answer)
+    monkeypatch.setattr(web, "scan_languages", lambda: (_ for _ in ()).throw(AssertionError("no scan")))
+
+    async def go():
+        async with TestClient(TestServer(web.app)) as client:
+            page = {"X-Unshackle": "1"}
+            await client.post("/api/login", json={"password": "password1"}, headers=page)
+            request = await client.post("/api/languages/check", headers=page)
+            test = await client.post("/api/sonarr/test", json={"sonarr_url": "http://sonarr:8989", "sonarr_api_key": "k"}, headers=page)
+            return [(r.status, await r.text()) for r in (request, test)]
+
+    for status, text in asyncio.run(go()):
+        assert status == 502 and said in text and unsaid not in text.lower(), text
+
+
+@pytest.mark.parametrize("answer, refused", [({"status": 401}, True), ({"status": 503}, True), ({"body": NO_ANSWER[0]}, False)])
+@responses.activate
+def test_a_refusing_sonarr_is_notified_once_without_being_called_unreachable(tmp_path, monkeypatch, answer, refused):
+    monkeypatch.setenv("SONARR_URL", "http://sonarr:8989")
+    web = reloaded_web(tmp_path, monkeypatch)
+    sent = []
+    monkeypatch.setattr(web.sonarr_sync, "notify", lambda settings, level, title, message: sent.append((level, title, message)))
+    monkeypatch.setattr(web, "unshackle_health", lambda: {"ok": True})
+    responses.get("http://sonarr:8989/api/v5/system/status", **answer)
+    web.check_health()
+    assert sent == []  # one failed check could be a blip
+    web.check_health()
+    web.check_health()
+    responses.replace(responses.GET, "http://sonarr:8989/api/v5/system/status", json={"version": "5.0.0"})
+    web.check_health()
+    web.check_health()
+    [(level, title, message), back] = sent
+    assert level == "error" and back[:2] == ("success", "Sonarr is back"), sent
+    if refused:
+        assert "unreachable" not in title.lower() and "unreachable" not in message.lower(), (title, message)
+        assert "can't reach" not in message.lower(), message
+    else:
+        assert title == "Sonarr is unreachable" and "Can't reach Sonarr" in message, (title, message)
 
 
 @responses.activate
