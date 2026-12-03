@@ -49,13 +49,13 @@ function setupSuperseded(key, seq, kind, priorError = null) {
   if (!observed) return false;
   if (kind === "cancel") return SIGN_IN_FINISHED.includes(observed.state) && (observed.seq > seq || observed.arrivedAt >= seq);
   if (observed.seq <= seq) return false;
-  return !(priorError !== null && observed.raw === priorError);
+  return !(priorError !== null && (observed.raw === priorError || observed.state === "timed_out"));
 }
 /* A status or busy answer: not over a list asked later, nor over a start or cancel answer that came after it was asked,
-   except a one-time authenticated result completing the current attempt (the server removes it once reported). */
+   except a one-time authenticated or timed_out result completing the current attempt (the server removes it once reported). */
 function takeSetups(setups, seq) {
   const completesCurrent = (item) => {
-    if (item.state !== "authenticated") return false;
+    if (item.state !== "authenticated" && item.state !== "timed_out") return false;
     const key = setupKey(item.service, item.backend), reqSeq = setupRequested.get(key) ?? 0;
     if (seq <= reqSeq) return false;
     const state = setupState(key);
@@ -113,7 +113,7 @@ function takeSetups(setups, seq) {
     accepted.push(item);
     setupObserved.set(key, { seq, arrivedAt: setupSeq, state: item.state, raw: JSON.stringify(item) });
     setupActiveCleared.delete(key);
-    if (item.state === "authenticated") setupAuthCutoff.set(key, setupSeq);
+    if (item.state === "authenticated" || item.state === "timed_out") setupAuthCutoff.set(key, setupSeq);
     else setupAuthCutoff.delete(key);
   }
   S.authenticationSetups = [...accepted, ...(S.authenticationSetups || []).filter(kept)];

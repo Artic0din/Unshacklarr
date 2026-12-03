@@ -1750,6 +1750,14 @@ def test_one_time_authenticated_poll_is_not_dropped_while_attempt_is_active():
     assert sign_in_race([ERRORED], "cancel", "start", [0, CANCELLED], [1, None]) == [
         "Sign-in cancelled", "Sign-in cancelled",
     ]
+    # 6. Retry from error state is not suppressed if an in-flight poll reports the previous attempt's timeout first
+    assert sign_in_race([ERRORED], "start", "busy", [1, [TIMED_OUT]], [0, STARTED]) == [
+        "Pairing timed out", "Signing in",
+    ]
+    # 7. One-time timed_out result consumed by an earlier poll survives a newer empty poll
+    assert sign_in_race([WAITING], "status", "busy", [1, []], [0, [TIMED_OUT]]) == [
+        "Sign-in needed", "Pairing timed out",
+    ]
 
 
 @pytest.mark.parametrize("poll", ["busy", "status", "load"])
