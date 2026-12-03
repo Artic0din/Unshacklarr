@@ -161,6 +161,7 @@ Every change worth knowing, newest first. The format follows
   403 or 500, a missing `/api/v5` or a reply that is not JSON now says Sonarr refused or failed the request: in its
   health, the connection test, Sonarr requests, the header light (Failing), Settings and the down notification. A
   connection failure or a timeout still says Sonarr can't be reached. (#338)
+- **The diagnostic hides every secret that run history hides.** Short `Authorization`, `X-Api-Key`, `X-Secret-Key` and `Api-Key` header values, cookies, and named secret queries such as `?token=` on an address without `https://` could show in the diagnostic file. It now applies the same header and query rules as run history, on top of its own. (#336)
 - Kept keyboard focus on the same checkbox or button when Activity's Languages and Upgrades lists refresh, instead of dropping it to the page.
 - **Test this series no longer shows an episode as on the service under another episode's name.** An episode whose number, or a part of it, belongs to another episode by its title or a map is shown as not on the service. (#343)
 - Kept Add in a service's Cookies after its first cookie file, so a file for another profile can be added. Adding refuses a profile that already has a file. Replace still overwrites its own file.
