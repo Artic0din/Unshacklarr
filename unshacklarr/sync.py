@@ -3667,11 +3667,20 @@ def title_key(text: str) -> str:
     return re.sub(r"^the ", "", t)
 
 
+def sign_in_params(show: dict, config: dict, backend: Unshackle) -> dict:
+    """What picks a lookup's login and server: the series' profile, proxy and relay, over the profile and proxy of
+    unshackle.yaml's dl: (serve does not apply it). Its remote and server are not taken: only the series relays a lookup."""
+    defaults = options.from_dl_config(backend.dl_config(), show["service"])
+    own = options.to_params(stacked(show, config)[0], options.dl_specs())
+    return ({k: v for k, v in defaults.items() if k in ("profile", "proxy", "no_proxy")}
+            | {k: v for k, v in own.items() if k in ("profile", "proxy", "no_proxy", "remote", "server")})
+
+
 def serve_params(show: dict, config: dict, backend: Unshackle | None = None) -> dict:
-    """A search's or listing's options: the series' profile, proxy and service options, as a download has them."""
-    dl, own = stacked(show, config)
-    params = {k: v for k, v in options.to_params(dl, options.dl_specs()).items() if k in ("profile", "proxy", "no_proxy", "remote", "server")}
-    if service := options.to_params(own, options.service_specs(service_entry(show["service"], config, backend))):
+    """A search's or listing's options: its sign-in options and the series' service options, as a download has them."""
+    backend = backend or backend_for(show["service"], config)
+    params = sign_in_params(show, config, backend)
+    if service := options.to_params(stacked(show, config)[1], options.service_specs(service_entry(show["service"], config, backend))):
         params["service_params"] = service
     return params
 

@@ -157,6 +157,7 @@ Every change worth knowing, newest first. The format follows
 
 ### Fixed
 
+- Searched and listed with the profile and proxy settings under `dl:` in `unshackle.yaml`, as downloads do, so the Episodes tab, programme searches and the daily service check no longer call a title or service unavailable that downloads reach. (#326)
 - Kept Add in a service's Cookies after its first cookie file, so a file for another profile can be added. Adding refuses a profile that already has a file. Replace still overwrites its own file.
 - **Download jobs kept their episode order across restarts.**
   Activity kept completed episodes and let users retry failed or stopped downloads.

@@ -1655,6 +1655,9 @@ def test_authentication_setup_uses_the_selected_backends_service_option_types(tm
                 }
             ]
 
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, **kwargs):
             created.append((method, path, kwargs))
             return {"session_id": "selected-session", "status": "authenticating"}
@@ -1879,6 +1882,9 @@ def test_authentication_setup_accepts_configured_backend_names_and_never_routes_
         def services(self):
             return SERVICES
 
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, **kwargs):
             self.calls.append((method, path, kwargs))
             if method == "POST":
@@ -2048,6 +2054,9 @@ def test_legacy_setup_requires_read_proof_before_answer_or_retry(tmp_path, monke
         def services(self):
             return SERVICES
 
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, **kwargs):
             calls.append((method, path, kwargs))
             if method == "GET":
@@ -2118,6 +2127,9 @@ def test_authentication_setup_retry_cleans_the_old_owner_then_uses_the_requested
         def services(self):
             return SERVICES
 
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, **kwargs):
             self.calls.append((method, path, kwargs))
             return {"session_id": self.session_id} if method == "POST" else {"status": "ok"}
@@ -2162,6 +2174,9 @@ def test_authentication_setup_stable_owner_identity_survives_api_key_rotation(tm
 
         def services(self):
             return SERVICES
+
+        def dl_config(self):
+            return {}
 
         def call(self, method, path, **kwargs):
             self.calls.append((method, path, kwargs))
@@ -2237,6 +2252,9 @@ def test_cancel_and_retry_serialize_orphaning_before_replacement_sign_in(tmp_pat
         def services(self):
             return SERVICES
 
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, **kwargs):
             if method == "POST":
                 return {"session_id": "original-session"}
@@ -2255,6 +2273,9 @@ def test_cancel_and_retry_serialize_orphaning_before_replacement_sign_in(tmp_pat
 
         def services(self):
             return SERVICES
+
+        def dl_config(self):
+            return {}
 
         def call(self, method, path, **kwargs):
             assert method == "POST"
@@ -2688,6 +2709,9 @@ def test_authentication_setup_only_serializes_network_calls_for_the_same_identit
         def services(self):
             return SERVICES
 
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, **kwargs):
             main_started.set()
             assert release_main.wait(2)
@@ -2696,6 +2720,9 @@ def test_authentication_setup_only_serializes_network_calls_for_the_same_identit
     class Vpn:
         def services(self):
             return SERVICES
+
+        def dl_config(self):
+            return {}
 
         def call(self, method, path, **kwargs):
             return {"session_id": "vpn-session"}
