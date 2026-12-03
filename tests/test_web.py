@@ -1037,6 +1037,8 @@ const source = [
   pick(services, /^let setupSeq = .*$/m),
   pick(services, /^let setupListSeq = .*$/m),
   pick(services, /^const setupAction = .*$/m),
+  pick(services, /^const setupRequested = .*$/m),
+  pick(services, /^const setupStartPending = .*$/m),
   pick(services, /^const setupObserved = .*$/m),
   pick(services, /^const setupAuthCutoff = .*$/m),
   pick(services, /^const setupActiveCleared = .*$/m),
@@ -1717,9 +1719,27 @@ def test_one_time_authenticated_poll_is_not_dropped_while_attempt_is_active():
     assert sign_in_race([], "status", "busy", [1, [WAITING]], [0, [SIGNED_IN]]) == ["Waiting for pairing approval", "Signed in with pairing"]
     assert sign_in_race([], "start", "busy", [0, STARTED], [1, [SIGNED_IN]]) == ["Signing in", "Signed in with pairing"]
     assert sign_in_race([WAITING], "status", "busy", [1, []], [0, [SIGNED_IN]]) == ["Sign-in needed", "Signed in with pairing"]
+    assert sign_in_race([ERRORED], "status", "busy", [1, []], [0, [SIGNED_IN]]) == ["Sign-in needed", "Signed in with pairing"]
     assert sign_in_race([], "status", "busy", [0, [SIGNED_IN]], [1, [WAITING]]) == ["Signed in with pairing", "Signed in with pairing"]
     assert sign_in_race([WAITING], "status", "cancel", "start", [1, CANCELLED], [2, STARTED], [0, [SIGNED_IN]]) == [
         "Sign-in cancelled", "Signing in", "Signing in",
+    ]
+    # Round-4 3-way+ race permutations:
+    # 1. Old authenticated held across cancel + empty poll + new start + waiting poll must not complete the new attempt
+    assert sign_in_race([WAITING], "status", "cancel", "busy", [2, []], "start", "busy", [4, [WAITING]], [0, [SIGNED_IN]]) == [
+        "Sign-in needed", "Waiting for pairing approval", "Waiting for pairing approval",
+    ]
+    # 2. Poll dispatched before Start replies delivering timed_out while Cancel is in flight wins over delayed Cancel
+    assert sign_in_race([], "start", "busy", [0, STARTED], "cancel", [1, [TIMED_OUT]], "busy", [3, []], [2, CANCELLED]) == [
+        "Signing in", "Pairing timed out", "Sign-in needed", "Sign-in needed",
+    ]
+    # 3. status(authenticated) -> load([]) -> earlier busy(waiting) must not revive Waiting
+    assert sign_in_race([], "status", "busy", [0, [SIGNED_IN]], "load", [2, []], [1, [WAITING]]) == [
+        "Signed in with pairing", "Sign-in needed", "Sign-in needed",
+    ]
+    # 4. Newer empty poll overtaking one-time authenticated while Start is still pending keeps Signed in
+    assert sign_in_race([], "start", "status", "busy", [2, []], [1, [SIGNED_IN]], [0, STARTED]) == [
+        "Sign-in needed", "Signed in with pairing", "Signed in with pairing",
     ]
 
 
