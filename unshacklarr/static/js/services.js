@@ -26,44 +26,57 @@ function authenticationLabel(observation) {
 }
 
 // Answers can arrive out of order: each request that can rewrite S.authenticationSetups is numbered when sent
+const setupKey = (service, backend) => `${service}@${backend || ""}`;
 let setupSeq = 0;
 let setupListSeq = 0;  // the status or busy request the list on screen came from
-const setupAnswered = new Map();  // "service@backend" → setupSeq when a start or cancel answer for it came
+const setupAction = new Map();    // "service@backend" → { seq, cutoff } of the newest applied start or cancel
+const setupObserved = new Map();  // "service@backend" → { seq, state } from the newest poll that included it
+function setupSuperseded(key, seq, kind) {
+  if (seq <= (setupAction.get(key)?.seq ?? 0)) return true;
+  const observed = setupObserved.get(key);
+  return Boolean(observed && observed.seq > seq && (kind !== "cancel" || observed.state === "cancelled"));
+}
 /* A status or busy answer: not over a list asked later, nor over a start or cancel answer that came after it was asked. */
 function takeSetups(setups, seq) {
   if (seq < setupListSeq) return;
   setupListSeq = seq;
-  const answered = (item) => setupAnswered.get(`${item.service}@${item.backend}`) >= seq;
-  S.authenticationSetups = [...setups.filter((item) => !answered(item)), ...(S.authenticationSetups || []).filter(answered)];
+  const kept = (item) => (setupAction.get(setupKey(item.service, item.backend))?.cutoff ?? 0) >= seq;
+  for (const item of setups) {
+    if (!kept(item)) setupObserved.set(setupKey(item.service, item.backend), { seq, state: item.state });
+  }
+  S.authenticationSetups = [...setups.filter((item) => !kept(item)), ...(S.authenticationSetups || []).filter(kept)];
 }
-/* A start or cancel answer: not over a list asked later, nor over another answer for it that came after it was asked. */
-function takeSetup(setup, service, backend, seq) {
-  const key = `${service}@${backend}`;
-  if (seq <= Math.max(setupListSeq, setupAnswered.get(key) ?? 0)) return;
-  setupAnswered.set(key, setupSeq);
-  S.authenticationSetups = [...(S.authenticationSetups || []).filter((item) => item.service !== service || item.backend !== backend), setup];
+/* A start or cancel answer: not over a newer action, nor over a later poll that observed this attempt's outcome. */
+function takeSetup(setup, service, backend, seq, kind) {
+  const key = setupKey(service, backend);
+  if (setupSuperseded(key, seq, kind)) return false;
+  setupAction.set(key, { seq, cutoff: setupSeq });
+  S.authenticationSetups = [...(S.authenticationSetups || []).filter((item) => item.service !== service || (item.backend || "") !== (backend || "")), setup];
+  return true;
 }
 
 async function startServiceAuthentication(service, backend = "") {
-  const seq = ++setupSeq;
+  const seq = ++setupSeq, key = setupKey(service, backend);
   try {
     const setup = await api(`/api/unshackle/authentication/${encodeURIComponent(service)}`, {
       method: "POST", body: JSON.stringify({ backend }),
     });
-    takeSetup(setup, service, backend, seq);
-    renderServices();
-  } catch (error) { toast(error.message, true); }
+    if (takeSetup(setup, service, backend, seq, "start")) renderServices();
+  } catch (error) {
+    if (!setupSuperseded(key, seq, "start")) toast(error.message, true);
+  }
 }
 
 async function cancelServiceAuthentication(service, backend = "") {
-  const seq = ++setupSeq;
+  const seq = ++setupSeq, key = setupKey(service, backend);
   try {
     const setup = await api(`/api/unshackle/authentication/${encodeURIComponent(service)}`, {
       method: "DELETE", body: JSON.stringify({ backend }),
     });
-    takeSetup(setup, service, backend, seq);
-    renderServices();
-  } catch (error) { toast(error.message, true); }
+    if (takeSetup(setup, service, backend, seq, "cancel")) renderServices();
+  } catch (error) {
+    if (!setupSuperseded(key, seq, "cancel")) toast(error.message, true);
+  }
 }
 
 async function answerServiceAuthentication(service, backend, field) {
