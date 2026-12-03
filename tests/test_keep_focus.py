@@ -608,9 +608,9 @@ if (scenario === "languages" || scenario === "upgrades") {  // a scan's refresh 
   let answer;
   Object.assign(ctx, { $: (sel) => sel === "#cd-main" ? main : nodes[sel] ||= page(), api: async () => answer,
     S: { series: [], config: { settings: {} } }, markPicked() {}, renderDock() {}, setTimeout() {}, clearTimeout() {},
-    ago: () => "now", posterSrc: () => "", thumb: () => make("img"), sonarrPicker: () => null, unsetNote: () => null });
+    ago: () => "now", posterSrc: () => "", thumb: () => make("img"), mainSonarr: () => "Main", savedSonarr: (n) => n, unsetNote: () => null });
   run(["runCards", "isLive", "isQueued", "langTimer", "upgradeTimer", "upgradeLast"].map((n) => line(activity, n)).join("\n") + "\n"
-    + ["showLanguages", "showUpgrades"].map((n) => fn(activity, n)).join("\n"));
+    + ["sonarrPicker", "showLanguages", "showUpgrades"].map((n) => fn(activity, n)).join("\n"));
   const label = (n) => n === root ? "body" : n.ariaLabel ?? n.title ?? n.textContent;
   const control = (name) => () => find(main, (n) => isControl(n) && label(n) === name);
   pending = (async () => {
@@ -620,9 +620,9 @@ if (scenario === "languages" || scenario === "upgrades") {  // a scan's refresh 
       const [a, b, c, d] = [ep(1, "Alpha"), ep(2, "Bravo"), ep(3, "Charlie"), ep(4, "Delta", "accepted")];
       answer = list(a, b, d); await ctx.showLanguages();
       control("Bravo S01E01")().focus();
-      answer = list(ep(5, "Aardvark"), a, b, d); await ctx.showLanguages();  // a row comes before it
+      answer = list(ep(5, "Aardvark"), a, b, d); await ctx.showLanguages();
       out.added = label(doc.activeElement);
-      answer = list(b, d); await ctx.showLanguages();  // the rows before it go
+      answer = list(b, d); await ctx.showLanguages();
       out.removed = label(doc.activeElement);
       const box = control("Bravo S01E01")(); box.focus(); box.checked = true; box.onchange({ target: box });  // ticked by the keyboard
       out.ticked = [label(doc.activeElement), doc.activeElement.checked];
@@ -660,6 +660,21 @@ if (scenario === "languages" || scenario === "upgrades") {  // a scan's refresh 
       out.gone = label(await after(control("Replace Bravo S01E02"), { scan: {}, items: [...alpha, bravo[0]] }));
       const every = control("Select every Bravo episode")(); every.focus(); every.checked = true; every.onchange({ target: every });
       out.ticked = [label(doc.activeElement), doc.activeElement.checked];
+
+      // Switching Sonarr instances must not carry focus onto another instance's episode with the same ID,
+      // and reordering picker options keeps focus on the same Sonarr button.
+      ctx.S.config.settings.sonarrs = [{ name: "4K" }, { name: "Anime" }];
+      answer = { scan: {}, items: [ep(15, 1, "Alpha", "S01E02")] };
+      await ctx.showUpgrades();
+      control("Replace Alpha S01E02")().focus();
+      run('upgradeSonarr = "4K"');
+      answer = { scan: {}, items: [ep(15, 9, "Other", "S01E09")] };
+      await ctx.showUpgrades();
+      out.switchedInstance = label(doc.activeElement);
+      control("4K")().focus();
+      ctx.S.config.settings.sonarrs = [{ name: "Anime" }, { name: "4K" }];
+      await ctx.showUpgrades();
+      out.reorderedPicker = label(doc.activeElement);
     }
   })();
 }
@@ -831,6 +846,8 @@ def test_an_upgrades_refresh_keeps_the_focus_on_the_same_episode_or_series():
         "open": [False, True, True],
         "gone": "body",
         "ticked": ["Select every Bravo episode", True],
+        "switchedInstance": "body",
+        "reorderedPicker": "4K",
     }
 
 

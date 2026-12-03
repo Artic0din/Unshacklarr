@@ -679,7 +679,7 @@ function sonarrPicker(picked, pick) {
   if (!others.length) return null;
   return el("div", { className: "ax-seg", role: "group", ariaLabel: "Which Sonarr" },
     ...["", ...others.map((i) => i.name)].map((n) => el("button", { type: "button", textContent: n || mainSonarr(),
-      ariaPressed: String(picked === n), onclick: () => pick(n) })));
+      dataset: { fk: `sonarr:${n}` }, ariaPressed: String(picked === n), onclick: () => pick(n) })));
 }
 function unsetNote(name) {
   const inst = (S.config.settings.sonarrs || []).find((i) => i.name === name);
@@ -816,18 +816,19 @@ async function showUpgrades(fresh = true) {
   const liveBy = new Map(runCards.filter((c) => isLive(c) && (c.instance || "") === sonarr).map((c) => [`${c.tvdbId}|${c.sxxeyy}`, c]));
   const liveOf = (it) => liveBy.get(`${it.tvdbId}|${it.sxxeyy}`);  // one lookup per row, not a scan of every card
   const stateOf = (c) => !c ? "" : c.waiting || isQueued(c) ? "Queued" : FIN[c.step] || `Downloading ${Math.round(Number(c.live?.progress) || 0)}%`;
+  const fk = (kind, id) => `${kind}:${JSON.stringify(sonarr)}:${id}`;
   const rows = [...bySeries].map(([k, eps]) => {
     const poster = posterSrc(S.series.find((x) => x.tvdbId === eps[0].tvdbId)?.poster, eps[0].series);
     const ids = eps.filter((i) => !i.running).map((i) => i.episodeId), n = ids.filter((id) => upgradePick.has(id)).length;
     const all = el("input", { type: "checkbox", checked: ids.length > 0 && n === ids.length, indeterminate: n > 0 && n < ids.length, disabled: !ids.length,
-      ariaLabel: `Select every ${eps[0].series} episode`, dataset: { fk: `all:${k}` },
+      ariaLabel: `Select every ${eps[0].series} episode`, dataset: { fk: fk("all", k) },
       onclick: (e) => e.stopPropagation(),
       onchange: (e) => { ids.forEach((id) => (e.target.checked ? upgradePick.add(id) : upgradePick.delete(id))); showUpgrades(false); } });
     const busy = eps.filter((i) => i.running), queued = busy.filter((i) => { const c = liveOf(i); return !c || c.waiting || isQueued(c); }).length;
     const busyText = [busy.length - queued && `${busy.length - queued} downloading`, queued && `${queued} queued`].filter(Boolean).join(", ");
     const list = eps.map((it) => {
       const box = el("input", { type: "checkbox", checked: upgradePick.has(it.episodeId), disabled: it.running, ariaLabel: `Replace ${it.series} ${it.sxxeyy}`,
-        dataset: { fk: `ep:${it.episodeId}` },
+        dataset: { fk: fk("ep", it.episodeId) },
         onchange: (e) => { if (e.target.checked) upgradePick.add(it.episodeId); else upgradePick.delete(it.episodeId); showUpgrades(false); } });
       return el("label", { className: "left-row up-row up-ep" }, box,
         el("div", {}, el("b", { textContent: it.sxxeyy }),
@@ -835,12 +836,12 @@ async function showUpgrades(fresh = true) {
           ...(it.running ? [el("small", { className: "left-hand up-live", textContent: `↓ ${stateOf(liveOf(it)) || "Being replaced now"}` })] : [])));
     });
     const card = el("details", { className: "up-card", open: upgradeOpen.has(k), ontoggle: (e) => { if (e.target.open) upgradeOpen.add(k); else upgradeOpen.delete(k); } },
-      el("summary", { className: "left-row up-row", dataset: { fk: `series:${k}` } }, all, thumb(`up:${eps[0].tvdbId}`, poster),  // the same image every 3 s
+      el("summary", { className: "left-row up-row", dataset: { fk: fk("series", k) } }, all, thumb(`up:${eps[0].tvdbId}`, poster),  // the same image every 3 s
         el("div", {}, el("b", { textContent: eps[0].series }),
           el("small", { textContent: [eps.length === 1 ? "1 episode" : `${eps.length} episodes`, n && `${n} selected`, busyText,
             r.seriesChecked?.[eps[0].tvdbId] && `checked ${ago(r.seriesChecked[eps[0].tvdbId])}`].filter(Boolean).join(" · ") }),
           ...(busy.length ? [el("small", { className: "left-hand up-live", textContent: "↓ Replacing" })] : [])),
-        el("button", { type: "button", className: "btn small", textContent: "Check", hidden: scan.running, dataset: { fk: `check:${k}` },
+        el("button", { type: "button", className: "btn small", textContent: "Check", hidden: scan.running, dataset: { fk: fk("check", k) },
           title: `Ask the service again about ${eps[0].series}`,
           onclick: (e) => { e.preventDefault(); e.stopPropagation(); checkUp(e.target, [eps[0].tvdbId]); } })),
       ...list);
