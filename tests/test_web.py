@@ -7443,7 +7443,6 @@ def test_a_flat_brand_page_is_matched_by_title_and_offered_no_season_map(tmp_pat
 
 
 def test_a_check_finds_nothing_at_a_number_another_episode_has(tmp_path, monkeypatch):
-    # The service's S02E01 is Sonarr's S02E02 by its title: Sonarr's S02E01 is not found there under that episode's name
     monkeypatch.setenv("UNSHACKLARR_DATA", str(tmp_path))
     import unshacklarr.sync
     import unshacklarr.web
@@ -7458,14 +7457,16 @@ def test_a_check_finds_nothing_at_a_number_another_episode_has(tmp_path, monkeyp
     checks = lambda show: {c["sxxeyy"]: (c["service"], c["found"], c["name"])
                            for c in web.probe_series({"service": "BINGE", "title": "x", **show}, 1)["checks"]}
     assert checks({}) == {"S02E01": ("S02E01", False, None), "S02E02": ("S02E01", True, "Opening Night")}
-    # a split episode: no part of a number a title gave another episode...
+    # title matching claims the whole S02E01 code, so a fallback to its split part S02E01.2 is not found
     service[:] = [{"type": "episode", "season": 2, "number": 1, "part": p, "name": n} for p, n in ((1, "Opening Night"), (2, "Encore"))]
     assert checks({"episode_map": {"S02E01": "S02E01.2"}})["S02E01"] == ("S02E01.2", False, None)
-    # ...nor the whole of a number one of whose parts is another episode's (Sonarr's S03 is the service's S02)
+    # when another episode owns a split part, the whole S02E01 fallback is not found, while a distinct sibling part still is
     service[0]["name"] = "Cold Open"
     sonarr.append(ep(3, 1, "Season Premiere"))
     found = checks({"episode_map": {"S03E01": "S02E01.2"}})
     assert found["S02E01"] == ("S02E01", False, None) and found["S03E01"] == ("S02E01.2", True, "Encore")
+    siblings = checks({"episode_map": {"S03E01": "S02E01.1", "S02E01": "S02E01.2"}})
+    assert siblings["S03E01"] == ("S02E01.1", True, "Cold Open") and siblings["S02E01"] == ("S02E01.2", True, "Encore")
 
 
 def test_a_season_on_a_page_of_its_own_is_listed_from_there(tmp_path, monkeypatch):
