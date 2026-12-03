@@ -5043,12 +5043,14 @@ def tmdb_episodes(tmdb_id: int) -> list[dict]:
 
 NUMBER_WORDS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
                 "seventeen eighteen nineteen twenty").split()
+TENS_WORDS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
 PART_WORDS = {**{numeral: str(n) for n, numeral in enumerate(
     "i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx".split(), 1)},
-    **{word: str(n) for n, word in enumerate(NUMBER_WORDS, 1)}}
+    **{word: str(n) for n, word in enumerate(NUMBER_WORDS, 1)},
+    **{word: str(n) for word, n in TENS_WORDS.items()},
+    **{f"{tw} {ow}": str(tv + ov) for tw, tv in TENS_WORDS.items() for ov, ow in enumerate(NUMBER_WORDS[:9], 1)}}
 PART_NUMBER = re.compile(
-    rf"\b(?:part|pt) (\d+|{'|'.join(w for w in PART_WORDS if w != 'twenty')}"
-    rf"|twenty(?! (?:{'|'.join(NUMBER_WORDS[:9])})\b))\b")
+    rf"\b(?:part|pt) (\d+|{'|'.join(sorted(PART_WORDS, key=len, reverse=True))})\b")
 
 
 def plain_title(text: str) -> str:
@@ -5083,8 +5085,9 @@ PART_MARKER = re.compile(r"\(\s*\d+\s*/\s*\d+\s*\)")  # "(1 / 2)": a part of an 
 def first_story(text: str | None) -> str:
     """The first of the stories a title joins with "/", plain: 9Now's "Ep 166 Pretty Little Penny/Passed in Not
     Passed Out" is "pretty little penny"; "" for a title of one story ("24/7" and "(1/2)" join none)."""
-    stories = re.split(r"(?<!\d)/(?!\d)", text or "")
-    return usable_title(stories[0]) if len(stories) > 1 else ""
+    marked = PART_MARKER.sub(lambda m: m[0].replace("/", "\0"), text or "")
+    parts = re.split(r"(?<!\d)/|/(?!\d)", marked)
+    return usable_title(parts[0].replace("\0", "/")) if len(parts) > 1 else ""
 
 
 def stories(text: str | None) -> tuple[str, ...]:
@@ -5227,7 +5230,9 @@ def part_numbers(title: str) -> tuple[int, ...]:
 
 def parts_conflict(a: str, b: str) -> bool:
     pa, pb = part_numbers(a), part_numbers(b)
-    return bool(pa and pb and not (set(pa) & set(pb)))
+    if not (pa and pb):
+        return False
+    return pa != pb if len(pa) == len(pb) else not (set(pa) & set(pb))
 
 
 @functools.lru_cache(maxsize=1 << 14)
