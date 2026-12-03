@@ -219,10 +219,10 @@ def test_public_url_rules_are_linear():
     assert time.monotonic() - start < 1
 
 
-def test_local_paths_error_redacts_long_signed_query_before_slicing(monkeypatch):
+def test_local_paths_error_redacts_long_signed_query_before_slicing(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from unshacklarr import backend
-    local = backend.Local()
+    local = backend.Local(tmp_path / "serve.log")
     monkeypatch.setattr(backend, "unshackle_python", lambda cmd: ("python", None))
     long_stderr = "failed at https://cdn.example/seg.mp4?hdnea=" + ("x" * 400)
     monkeypatch.setattr(backend.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=1, stdout="", stderr=long_stderr))

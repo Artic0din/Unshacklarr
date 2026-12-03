@@ -13121,7 +13121,7 @@ def test_cdm_api_masks_config_credentials_in_device_test_errors(tmp_path, monkey
     masked = (
         "Rejected [***] [***] [***]. Upstream rejected ***. "
         "Rejected *** with *** using *** *** *** *** https://***@cdm.invalid "
-        "for tv_sl3000 k19.prd v1.k19 at-1. GET https://cdm.invalid/playready?key=***."
+        "for tv_sl3000 k19.prd v1.k19 at-1. GET https://cdm.invalid/playready."
     )
     conf = tmp_path / "unshackle.yaml"
     prefix = "dl: {}\n---\n" if config_shape == "multiple" else ""
