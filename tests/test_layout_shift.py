@@ -74,7 +74,7 @@ let currentKind = "loading";
 const uStatus = { replaceChildren: (...kids) => { writes.push(kids); currentKind = kids[0]?.loading ? "loading" : kids[0]?.failed ? "failed" : "status"; } };
 const stub = { replaceChildren() {}, querySelector: () => null };
 const healthCalls = [];
-let failNextStatus = false;
+let failNextStatus = false, statusReply = { unshackle: { ok: true }, authentication: {} };
 const ctx = {
   S: { config: { settings: {} } },
   CLEAR_CACHE_WHY: "",
@@ -84,17 +84,21 @@ const ctx = {
     : sel === "#u-status > .failed" ? (currentKind === "failed" ? {} : null)
     : stub),
   el: (tag, props = {}, ...children) => ({ tag, ...props, children }),
+  icon: () => "",
   loading: (text) => ({ loading: text }),
   failed: (msg) => ({ failed: msg }),
+  svcName: (s) => s,
+  trWith: (s, v) => s.replace("{0}", v),
   toast() {},
-  showingSettings: () => false,
-  paintLights() {}, renderSonarrState() {}, renderUnshackleState() {}, paintServers() {}, paintSonarrs() {},
+  showingSettings: (name) => name === "unshackle",
+  paintLights() {}, renderSonarrState() {}, renderUnshackleState() {}, paintServers() {}, paintSonarrs() {}, renderServices() {},
   clearTimeout() {}, setTimeout: () => 0,
   api: async (path) => {
     healthCalls.push(path);
     if (path === "/api/unshackle/restart") throw new Error("503 restart");
     if (failNextStatus) throw new Error("503 status");
-    return { unshackle: { ok: true } };
+    if (path === "/api/status?full=1") return { ...statusReply, unshackle: { ...statusReply.unshackle, tools: [{ name: "ffmpeg", installed: true, required: true }] } };
+    return statusReply;
   },
 };
 vm.createContext(ctx);
@@ -105,13 +109,20 @@ vm.runInContext(
   ctx
 );
 (async () => {
-  // 1. Initial full health 503 clears skeleton to failed; subsequent routine health clears failed to live status.
+  // 1. Initial full health 503 clears skeleton to failed; subsequent routine health clears failed, keeps queue updating, and hydrates full details.
   failNextStatus = true;
   await ctx.refreshHealth(true);
   const afterInitial503 = currentKind;
   failNextStatus = false;
+  statusReply = { unshackle: { ok: true, jobs: [{ id: "1", title: "Ep 1", service: "TEST", status: "downloading", progress: 10 }] }, authentication: {} };
   await ctx.refreshHealth(false);
+  await new Promise((r) => setTimeout(r, 0));
   const afterRoutineRecovery = currentKind;
+  const writesAfterFirst = writes.length;
+  statusReply = { unshackle: { ok: true, jobs: [{ id: "1", title: "Ep 1", service: "TEST", status: "downloading", progress: 50 }, { id: "2", title: "Ep 2", service: "TEST", status: "queued", progress: 0 }] }, authentication: {} };
+  await ctx.refreshHealth(false);
+  const updatedOnSecondPoll = writes.length > writesAfterFirst && JSON.stringify(writes.at(-1)).includes("Ep 2");
+  const hydratedFull = healthCalls.filter((p) => p === "/api/status?full=1").length >= 2;
 
   // 2. Returning to Connections after error does not replace status with loading.
   ctx.renderUnshackleStatus({ ok: false, error: "Can't reach unshackle serve" });
@@ -125,12 +136,14 @@ vm.runInContext(
   await ctx.restartUnshackle();
   const restartSequence = writes.slice(beforeRestart).map((w) => w[0]?.loading || w[0]?.failed || "status");
 
-  console.log(JSON.stringify({ afterInitial503, afterRoutineRecovery, loadingOnReturn, restartSequence }));
+  console.log(JSON.stringify({ afterInitial503, afterRoutineRecovery, updatedOnSecondPoll, hydratedFull, loadingOnReturn, restartSequence }));
 })();
 """, str(JS / "settings-services.js"), str(JS / "schedule.js"))
     assert result == {
         "afterInitial503": "failed",
         "afterRoutineRecovery": "status",
+        "updatedOnSecondPoll": True,
+        "hydratedFull": True,
         "loadingOnReturn": False,
         "restartSequence": ["Restarting Unshackle…", "Checking Unshackle…", "503 status"],
     }
@@ -155,6 +168,7 @@ const ctx = {
   SERVICE_COLUMNS: [],
   $: (sel) => (sel === "#sv-list" ? svList : sel === "#cdm-sec" ? cdmSec : stub()),
   el: (tag, props = {}, ...children) => ({ tag, ...props, children }),
+  icon: () => "",
   serviceModels: () => [],
   signInCounts: () => ({ confirmed: 0 }),
   signInSummary: () => "",

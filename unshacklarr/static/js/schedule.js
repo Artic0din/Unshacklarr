@@ -556,7 +556,11 @@ function renderHealth(h) {
     ...h.unshackle, ...(unshackleDetails.tools ? { tools: unshackleDetails.tools } : {}),
   };
   if (detailed || h.authentication && unshackleDetails) renderUnshackleStatus(unshackleDetails);  // down: its actions and why
-  else if (h.unshackle && typeof $ === "function" && $("#u-status > .failed")) renderUnshackleStatus(h.unshackle);
+  else if (h.unshackle && typeof $ === "function" && $("#u-status > .failed")) {
+    unshackleDetails = { ...h.unshackle };
+    renderUnshackleStatus(unshackleDetails);
+    if (typeof loadUnshackleStatus === "function" && showingSettings("unshackle") && !("tools" in h.unshackle)) loadUnshackleStatus();
+  }
   if (h.authentication) renderServices();
   renderSonarrState(h.sonarr);
   renderUnshackleState(h.unshackle);
