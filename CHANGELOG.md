@@ -158,6 +158,7 @@ Every change worth knowing, newest first. The format follows
 ### Fixed
 
 - Searched and listed with the profile and proxy settings under `dl:` in `unshackle.yaml`, as downloads do, so the Episodes tab, programme searches and the daily service check no longer call a title or service unavailable that downloads reach. (#326)
+- Kept keyboard focus on the same checkbox or button when Activity's Languages and Upgrades lists refresh, instead of dropping it to the page.
 - **Test this series no longer shows an episode as on the service under another episode's name.** An episode whose number, or a part of it, belongs to another episode by its title or a map is shown as not on the service. (#343)
 - Kept Add in a service's Cookies after its first cookie file, so a file for another profile can be added. Adding refuses a profile that already has a file. Replace still overwrites its own file.
 - **Download jobs kept their episode order across restarts.**
