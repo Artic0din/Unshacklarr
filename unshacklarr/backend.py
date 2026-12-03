@@ -377,7 +377,7 @@ class Unshackle:
         self._services: tuple[float, list] = (0.0, [])
         self._remote: tuple[float, list] = (0.0, [])
         self._config: tuple[float, dict] = (0.0, {})
-        self._down: tuple[float, UnshackleError | None] = (0.0, None)
+        self._down: dict[str, tuple[float, UnshackleError]] = {}
         self.proxy_refused = ""  # when serve last refused its proxies to this key (Unshackle 6, no server_proxy)
 
     def configure(self, settings: dict) -> None:
@@ -385,20 +385,20 @@ class Unshackle:
         self._services = (0.0, [])
         self._remote = (0.0, [])
         self._config = (0.0, {})
-        self._down = (0.0, None)
+        self._down = {}
         self.local.failed = None  # settings or unshackle.yaml changed: a start is worth another try
 
     def cached_get(self, path: str) -> dict:
-        """A GET whose answer is kept: an unreachable serve is said at once for a minute, instead of each call (the
-        page's state asks for the services three times) waiting for the connection to time out (5 s) again."""
-        at, error = self._down
+        """A GET whose answer is kept: an unreachable endpoint is said at once for a minute, instead of each call
+        waiting for the connection to time out (5 s) again, without poisoning unrelated endpoints."""
+        at, error = self._down.get(path, (0.0, None))
         if error and time.monotonic() - at < 60:
             raise error
         try:
             return self.call("GET", path)
         except UnshackleError as e:
             if "unreachable" in str(e):
-                self._down = (time.monotonic(), e)
+                self._down[path] = (time.monotonic(), e)
             raise
 
     def logins(self) -> list[dict]:
@@ -585,7 +585,8 @@ class Unshackle:
         """Its unshackle.yaml (secrets redacted), kept 10 minutes."""
         fetched, config = self._config
         if not fetched or time.monotonic() - fetched > 600:
-            config = self.cached_get("/api/config")["config"] or {}
+            payload = self.cached_get("/api/config")
+            config = payload.get("config") or {} if isinstance(payload, dict) else {}
             self._config = (time.monotonic(), config)
         return config
 

@@ -5786,13 +5786,16 @@ def test_searches_and_listings_sign_in_as_unshackle_yaml_says(tmp_path, monkeypa
             return r.status
 
     assert asyncio.run(search()) == 200
-    web.list_titles({"service": "TF1", "title": "https://tf1/show"})
+    web.list_titles({"service": "MLT", "title": "https://mlt/show"})
     web.search_series_url("TF1", "Show")
-    web.page_of_season({"service": "TF1", "title": "https://tf1/show"}, "Show", 1)
+    web.page_of_season({"service": "MLT", "title": "https://mlt/show"}, "Show", 1)
 
-    yaml = {"proxy": "http://yaml:3128", "no_proxy": True}  # never its relay
     assert [{k: v for k, v in p.items() if k not in ("service", "query", "title_id")} for p in asked] == [
-        {"profile": "alt", **yaml}, *[{"profile": "yaml", **yaml}] * 3]  # the series' own profile first
+        {"profile": "alt", "no_proxy": True},
+        {"profile": "yaml", "proxy": "http://yaml:3128"},
+        {"profile": "yaml", "no_proxy": True},
+        {"profile": "yaml", "proxy": "http://yaml:3128"},
+    ]
 
 
 def test_other_servers_keep_their_key_hidden_and_ladders_are_checked(tmp_path, monkeypatch):

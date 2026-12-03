@@ -3667,29 +3667,44 @@ def title_key(text: str) -> str:
     return re.sub(r"^the ", "", t)
 
 
+def _is_redacted_proxy(value) -> bool:
+    try:
+        return urlparse(str(value)).username == "***"
+    except ValueError:
+        return False
+
+
 def sign_in_params(show: dict, config: dict, backend: Unshackle) -> dict:
     """What picks a lookup's login and server: the series' profile, proxy and relay, over the profile and proxy of
     unshackle.yaml's dl: (serve does not apply it). Its remote and server are not taken: only the series relays a lookup."""
     try:
         dl_config = backend.dl_config() or {}
-    except (UnshackleError, requests.RequestException, ValueError):
+    except (UnshackleError, requests.RequestException, ValueError, KeyError):
         dl_config = {}
-    dl = stacked(show, config)[0]
     defaults = options.from_dl_config(dl_config, show["service"])
-    own = options.to_params(dl, options.dl_specs())
-    seeded = {k: v for k, v in defaults.items() if k in ("profile", "proxy", "no_proxy")}
-    if "proxy" in seeded and urlparse(str(seeded["proxy"])).username == "***":
-        seeded.pop("proxy", None)
+    params = {k: v for k, v in defaults.items() if k in ("profile", "proxy", "no_proxy")}
+    if "proxy" in params and _is_redacted_proxy(params["proxy"]):
+        params.pop("proxy", None)
     svc_cfg = dl_config.get(show["service"])
-    if isinstance(svc_cfg, dict) and seeded.get("no_proxy") and svc_cfg.get("proxy") and not svc_cfg.get("no_proxy"):
-        seeded.pop("no_proxy", None)
-    if seeded.get("no_proxy"):
-        seeded.pop("proxy", None)
-    if dl.get("--no-proxy") is False or "proxy" in own:
-        seeded.pop("no_proxy", None)
-    if own.get("no_proxy"):
-        seeded.pop("proxy", None)
-    return seeded | {k: v for k, v in own.items() if k in ("profile", "proxy", "no_proxy", "remote", "server")}
+    if isinstance(svc_cfg, dict) and params.get("no_proxy") and svc_cfg.get("proxy") and not svc_cfg.get("no_proxy"):
+        params.pop("no_proxy", None)
+    if params.get("no_proxy"):
+        params.pop("proxy", None)
+    service_opts = ((config.get("service_defaults") or {}).get(show["service"]) or {}).get("options") or {}
+    for layer in (config.get("defaults") or {}, service_opts, show.get("options") or {}):
+        if not isinstance(layer, dict):
+            continue
+        if layer.get("--no-proxy") is False:
+            params.pop("no_proxy", None)
+        own = options.to_params(layer, options.dl_specs())
+        for k in ("profile", "proxy", "no_proxy", "remote", "server"):
+            if k in own:
+                params[k] = own[k]
+        if own.get("no_proxy"):
+            params.pop("proxy", None)
+        elif "proxy" in own:
+            params.pop("no_proxy", None)
+    return params
 
 
 def serve_params(show: dict, config: dict, backend: Unshackle | None = None) -> dict:

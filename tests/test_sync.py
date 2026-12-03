@@ -6075,7 +6075,7 @@ def test_a_separate_programme_is_found_by_its_title_and_looked_for_once_a_day(tm
                 return {"results": results}
             return {"titles": [{"type": "movie", "name": "Britain's Forgotten Girls", "year": 2026}]}
     monkeypatch.setattr(sync, "backend_for", lambda tag, config=None: Serve())
-    monkeypatch.setattr(sync, "serve_params", lambda show, config: {})
+    monkeypatch.setattr(sync, "serve_params", lambda show, config, backend=None: {})
     show, config = {"service": "iP", "programmes": True}, {}
     ep = {"id": 56, "seasonNumber": 2026, "episodeNumber": 56, "title": "Britain’s Forgotten Girls", "airDateUtc": "2026-10-01T20:00:00Z"}
     assert sync.title_key("The Britain's Forgotten Girls") == sync.title_key("britain’s forgotten girls")
@@ -6112,7 +6112,7 @@ def test_the_very_title_from_years_apart_is_another_programme(tmp_path, monkeypa
         def call(self, method, path, json=None):
             return {"results": [{"id": "p", "title": "The Siege"}]} if path == "/api/search" else {"titles": titles}
     monkeypatch.setattr(sync, "backend_for", lambda tag, config=None: Serve())
-    monkeypatch.setattr(sync, "serve_params", lambda show, config: {})
+    monkeypatch.setattr(sync, "serve_params", lambda show, config, backend=None: {})
     show = {"service": "iP", "programmes": True}
     ep = lambda id_, aired: {"id": id_, "seasonNumber": 2026, "episodeNumber": id_, "title": "The Siege", "airDateUtc": aired}
     titles[:] = [{"type": "movie", "name": "The Siege", "year": 2019}]
@@ -6138,7 +6138,7 @@ def test_the_year_of_a_new_years_airing_is_the_local_one(tmp_path, monkeypatch):
                 return {"results": [{"id": "p", "title": "Wonder: The Film"}]}
             return {"titles": [{"type": "movie", "name": "Wonder", "year": 2026}]}
     monkeypatch.setattr(sync, "backend_for", lambda tag, config=None: Serve())
-    monkeypatch.setattr(sync, "serve_params", lambda show, config: {})
+    monkeypatch.setattr(sync, "serve_params", lambda show, config, backend=None: {})
     show = {"service": "iP", "programmes": True}
     ep = {"id": 1, "seasonNumber": 2026, "episodeNumber": 1, "title": "Wonder", "airDateUtc": "2025-12-31T23:30:00Z"}
     assert sync.programme_for(show, ep, {}, True)["how"] == "title and subtitle"  # the UTC date converted to local
@@ -6230,7 +6230,7 @@ def test_a_programme_is_found_inside_the_series_its_search_answers(tmp_path, mon
         def call(self, method, path, json=None):
             return {"results": results} if path == "/api/search" else {"titles": listings[json["title_id"]]}
     monkeypatch.setattr(sync, "backend_for", lambda tag, config=None: Serve())
-    monkeypatch.setattr(sync, "serve_params", lambda show, config: {})
+    monkeypatch.setattr(sync, "serve_params", lambda show, config, backend=None: {})
     show = {"service": "iP", "programmes": True}
     ep = {"id": 101, "seasonNumber": 10, "episodeNumber": 1, "title": "Fallen Women", "airDateUtc": "2026-09-20T21:00:00Z"}
     match = sync.programme_for(show, ep, {}, True)
@@ -6694,6 +6694,44 @@ def test_the_series_own_profile_and_proxy_win_over_unshackle_yaml(tmp_path, monk
     assert sync.serve_params(show, config) == {"profile": "mine", "proxy": "http://every:3128", "remote": True, "server": "far"}
     monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: None)
     assert sync.serve_params(show, config) == {"profile": "mine", "proxy": "http://every:3128", "remote": True, "server": "far"}
+
+    # DownStream default --proxy + series --no-proxy (and inverse) never send both proxy and no_proxy
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: {})
+    assert sync.serve_params({"service": "MLT", "options": {"--no-proxy": True}}, {"defaults": {"--proxy": "http://every:3128"}}) == {"no_proxy": True}
+    assert sync.serve_params({"service": "MLT", "options": {"--proxy": "http://series:3128"}}, {"defaults": {"--no-proxy": True}}) == {"proxy": "http://series:3128"}
+
+    # Malformed YAML proxy URL does not abort lookup parameter building
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: {"proxy": "http://[invalid"})
+    assert sync.serve_params({"service": "MLT"}, {}) == {"proxy": "http://[invalid"}
+
+    # A timeout confined to /api/config must not poison /api/services, and {} from /api/config must not KeyError
+    backend = sync.Unshackle(tmp_path)
+    backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://serve.test", "unshackle_api_key": "k" * 32})
+    calls = []
+
+    def fake_request(method, url, **kwargs):
+        calls.append(url)
+        if url.endswith("/api/config"):
+            raise sync.requests.ReadTimeout("config slow")
+        class Resp:
+            is_redirect = False
+            status_code = 200
+            ok = True
+            def json(self): return {"services": [{"tag": "MLT", "options": []}]}
+        return Resp()
+
+    monkeypatch.setattr("unshacklarr.backend.requests.request", fake_request)
+    assert sync.serve_params({"service": "MLT"}, {}, backend) == {}
+    assert any(u.endswith("/api/services") for u in calls)
+
+    backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://serve.test", "unshackle_api_key": "k" * 32})
+    class EmptyConfigResp:
+        is_redirect = False
+        status_code = 200
+        ok = True
+        def json(self): return {}
+    monkeypatch.setattr("unshacklarr.backend.requests.request", lambda method, url, **kw: EmptyConfigResp())
+    assert backend.dl_config() == {}
 
 
 def test_a_retry_goes_before_the_episodes_still_to_come(tmp_path, monkeypatch):
