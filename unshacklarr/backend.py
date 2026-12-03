@@ -391,16 +391,17 @@ class Unshackle:
     def cached_get(self, path: str, *, cache_404: bool = False) -> dict:
         """A GET whose answer is kept: an unreachable endpoint is said at once for a minute, instead of each call
         waiting for the connection to time out (5 s) again, without poisoning unrelated endpoints."""
-        at, error = self._down.get(path, (0.0, None))
+        down = self._down
+        at, error = down.get(path, (0.0, None))
         if error and time.monotonic() - at < 60:
             raise error
         try:
             payload = self.call("GET", path)
-            self._down.pop(path, None)
+            down.pop(path, None)
             return payload
         except UnshackleError as e:
             if "unreachable" in str(e) or (cache_404 and getattr(e, "status", None) == 404):
-                self._down[path] = (time.monotonic(), e)
+                down[path] = (time.monotonic(), e)
             raise
 
     def logins(self) -> list[dict]:
@@ -588,7 +589,9 @@ class Unshackle:
         fetched, config = self._config
         if not fetched or time.monotonic() - fetched > 600:
             payload = self.cached_get("/api/config", cache_404=True)
-            config = payload.get("config") or {} if isinstance(payload, dict) else {}
+            if not isinstance(payload, dict) or not isinstance(payload.get("config"), dict):
+                return {}
+            config = payload["config"]
             self._config = (time.monotonic(), config)
         return config
 

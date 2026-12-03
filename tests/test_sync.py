@@ -6798,14 +6798,35 @@ def test_the_series_own_profile_and_proxy_win_over_unshackle_yaml(tmp_path, monk
         backend,
     ) == {"no_proxy": True}
 
-    backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://serve.test", "unshackle_api_key": "k" * 32})
+    fresh_backend = sync.Unshackle(tmp_path)
+    fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://serve.test", "unshackle_api_key": "k" * 32})
     class EmptyConfigResp:
         is_redirect = False
         status_code = 200
         ok = True
         def json(self): return {}
-    monkeypatch.setattr("unshacklarr.backend.requests.request", lambda method, url, **kw: EmptyConfigResp())
-    assert backend.dl_config() == {}
+    class ValidConfigResp:
+        is_redirect = False
+        status_code = 200
+        ok = True
+        def json(self): return {"config": {"dl": {"profile": "recovered"}}}
+    responses = iter([EmptyConfigResp(), ValidConfigResp()])
+    monkeypatch.setattr("unshacklarr.backend.requests.request", lambda method, url, **kw: next(responses))
+    # Malformed /api/config without a config dict falls back without poisoning the 10-minute cache
+    assert fresh_backend.dl_config() == {}
+    assert fresh_backend.dl_config() == {"profile": "recovered"}
+
+    # In-flight 404 on old server does not poison new server after configure() replaces _down
+    fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://old.test", "unshackle_api_key": "k" * 32})
+    def switch_and_404(method, path, **kw):
+        fresh_backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://new.test", "unshackle_api_key": "k" * 32})
+        err = sync.UnshackleError("404")
+        err.status = 404
+        raise err
+    monkeypatch.setattr(fresh_backend, "call", switch_and_404)
+    with pytest.raises(sync.UnshackleError):
+        fresh_backend.cached_get("/api/config", cache_404=True)
+    assert fresh_backend._down == {}
 
 
 def test_a_retry_goes_before_the_episodes_still_to_come(tmp_path, monkeypatch):
