@@ -43,7 +43,7 @@ import yaml
 from aiohttp import web
 
 from unshacklarr import __version__, cdm, cookies, files, i18n, jobs, offsite, options, servicecheck
-from unshacklarr.files import CREDENTIALS, PRIVATE, mask_credentials, no_credentials, read_json, write_atomic
+from unshacklarr.files import CREDENTIALS, PRIVATE, no_credentials, read_json, write_atomic
 from unshacklarr import sync as sonarr_sync  # the schedule shows the very downloads the sync will ask for
 from unshacklarr.backend import UnshackleError
 
@@ -3290,7 +3290,7 @@ def cdm_details() -> tuple[dict, str | None]:
     except UnshackleError as e:
         if "404" in str(e) or "not found" in str(e).lower():
             return {}, "This Unshackle cannot describe or test its devices: it needs the /api/cdm routes (a newer Unshackle)"
-        return {}, mask_credentials(e)
+        return {}, no_credentials(e)
     return {(d["kind"], d["name"]): d for d in found}, None
 
 

@@ -13112,18 +13112,19 @@ def test_cdm_api_masks_single_char_rotated_credentials(tmp_path, monkeypatch, so
 
 
 @pytest.mark.parametrize(("credential", "error", "masked"), [
-    ("q7", "GET https://[::1]/playready?key=%71%37.", "GET https://[::1]/playready?key=***."),
-    ("q7", "GET https://[::1]:8786/playready?key=%71%37.", "GET https://[::1]:8786/playready?key=***."),
+    ("q7", "GET https://[::1]/playready?key=%71%37.", "GET https://[::1]/playready."),
+    ("q7", "GET https://[::1]:8786/playready?key=%71%37.", "GET https://[::1]:8786/playready."),
     ("q7", "GET https://[::1]/%71%37/playready.", "GET https://[::1]/***/playready."),
     (
         "q7",
         "GET https://user:pass@[::1]/playready?key=%71%37.",
-        "GET https://***@[::1]/playready?key=***.",
+        "GET https://***@[::1]/playready.",
     ),
-    ("secret", "GET https://[::1]/playready?key=%73%65%63%72%65%74.", "GET https://[::1]/playready?key=***."),
-    ("q7", "[https://[::1]:8786/playready?key=%71%37]", "[https://[::1]:8786/playready?key=***]"),
-    ("q7", "[https://cdm.invalid/playready?key=%71%37].", "[https://cdm.invalid/playready?key=***]."),
-], ids=["query", "port", "path", "userinfo", "prose", "bracketed-ipv6", "bracketed-hostname"])
+    ("secret", "GET https://[::1]/playready?key=%73%65%63%72%65%74.", "GET https://[::1]/playready."),
+    ("q7", "GET https://cdm.invalid/playready?hdnea=fixture.", "GET https://cdm.invalid/playready."),
+    ("q7", "[https://[::1]:8786/playready?key=%71%37]", "[https://[::1]:8786/playready]"),
+    ("q7", "[https://cdm.invalid/playready?key=%71%37].", "[https://cdm.invalid/playready]."),
+], ids=["query", "port", "path", "userinfo", "prose", "signed", "bracketed-ipv6", "bracketed-hostname"])
 def test_cdm_api_masks_url_credentials_in_prose(tmp_path, monkeypatch, credential, error, masked):
     from aiohttp import web as aiohttp_web
     from aiohttp.test_utils import TestClient, TestServer
@@ -13169,14 +13170,14 @@ def test_cdm_diagnostic_paths_mask_short_credentials(tmp_path, monkeypatch, sour
     cdm.add(*paths[1:], "tv_sl3000.prd", b"PRD")
     error = (
         "Rejected [q4] [z82] [at]. Upstream rejected q4. "
-        "GET https://cdm.invalid/playready?key=q7. "
+        "GET https://cdm.invalid/playready?key=q7&hdnea=fixture. "
         "GET https://cdm.invalid/%61%74/?key=%71%37#%71%34! "
         "While testing for tv_sl3000 and /at/."
     )
     masked = (
         "Rejected [***] [***] [***]. Upstream rejected ***. "
-        "GET https://cdm.invalid/playready?key=***. "
-        "GET https://cdm.invalid/***/?key=***#***! "
+        "GET https://cdm.invalid/playready. "
+        "GET https://cdm.invalid/***/! "
         "While testing for tv_sl3000 and /***/."
     )
     monkeypatch.setattr(web, "cdm_paths", lambda: paths)

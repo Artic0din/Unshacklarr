@@ -184,18 +184,24 @@ def test_public_errors_redact_unshackle_secret_header():
     assert shown == "X-Secret-Key: ***"
 
 
-@pytest.mark.parametrize(("message", "kept"), [
-    ("403 Client Error: Forbidden for url: https://cdn.example/seg.mp4?hdnea=fixture", "url: https://cdn.example/seg.mp4"),
-    ("Max retries exceeded with url: /seg.mp4?hdnea=fixture (Caused by 403)", "url: /seg.mp4 (Caused by 403)"),
-    ('{"url": "https:\\/\\/cdn.example\\/seg.mp4?hdnea=fixture"}', '"https:\\/\\/cdn.example\\/seg.mp4'),
+@pytest.mark.parametrize(("message", "expected"), [
+    ("403 Client Error: Forbidden for url: https://cdn.example/seg.mp4?hdnea=fixture", "403 Client Error: Forbidden for url: https://cdn.example/seg.mp4"),
+    ("Max retries exceeded with url: /seg.mp4?hdnea=fixture (Caused by 403)", "Max retries exceeded with url: /seg.mp4 (Caused by 403)"),
+    ('{"url":"https://cdn.example/seg.mp4?hdnea=fixture","next":"y"}', '{"url":"https://cdn.example/seg.mp4","next":"y"}'),
+    ('{"url": "https:\\/\\/cdn.example\\/seg.mp4?hdnea=fixture"}', '{"url": "https:\\/\\/cdn.example\\/seg.mp4"}'),
+    ("https://cdn.example/seg.mp4?-mode=fixture&hdnea=value", "https://cdn.example/seg.mp4"),
+    ("https://cdn.example?email=a@b.example&hdnea=fixture", "https://cdn.example"),
+    ("(https://cdn.example/seg.mp4?hdnea=fixture).", "(https://cdn.example/seg.mp4)."),
+    ('{"issue":"#320","url":"https://cdn.example/seg.mp4#fixture"}', '{"issue":"#320","url":"https://cdn.example/seg.mp4"}'),
+    ('{"issue":"#320","url":"https://cdn.example/seg.mp4#hdnea=fixture"}', '{"issue":"#320","url":"https://cdn.example/seg.mp4"}'),
     ("seg.mp4?hdnea=fixture was refused", "seg.mp4 was refused"),
     ("https://cdn.example/a.m3u8#frag-fixture is gone", "https://cdn.example/a.m3u8 is gone"),
     ("seg.mp4#hdnea=fixture is gone", "seg.mp4 is gone"),
     ("via http://user:fixture@proxy:8080/seg.mp4?hdnea=fixture", "via http://***@proxy:8080/seg.mp4"),
 ])
-def test_public_errors_drop_any_url_query_and_token_fragment(message, kept):
+def test_public_errors_drop_any_url_query_and_token_fragment(message, expected):
     shown = no_credentials(message)
-    assert "hdnea" not in shown and "fixture" not in shown and kept in shown
+    assert "hdnea" not in shown and "fixture" not in shown and shown == expected
 
 
 @pytest.mark.parametrize("message", [
@@ -211,6 +217,18 @@ def test_public_url_rules_are_linear():
     start = time.monotonic()
     no_credentials("a/" * 50000 + " " + "c#" * 50000)
     assert time.monotonic() - start < 1
+
+
+def test_local_paths_error_redacts_long_signed_query_before_slicing(monkeypatch):
+    from types import SimpleNamespace
+    from unshacklarr import backend
+    local = backend.Local()
+    monkeypatch.setattr(backend, "unshackle_python", lambda cmd: ("python", None))
+    long_stderr = "failed at https://cdn.example/seg.mp4?hdnea=" + ("x" * 400)
+    monkeypatch.setattr(backend.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=1, stdout="", stderr=long_stderr))
+    with pytest.raises(backend.UnshackleError) as exc:
+        local.paths("unshackle")
+    assert "hdnea" not in str(exc.value) and "xxxx" not in str(exc.value) and "https://cdn.example/seg.mp4" in str(exc.value)
 
 
 def test_a_displayed_argument_keeps_a_harmless_query():
@@ -2776,7 +2794,8 @@ def test_cdm_reports_syntax_errors_in_later_yaml_documents(tmp_path):
 def test_cdm_masks_encoded_credentials_in_bare_diagnostic_urls(host):
     from unshacklarr import cdm
 
-    assert cdm.mask_diagnostic(f"https://{host}/playready?key=%71%37", {"q7"}) == f"https://{host}/playready?key=***"
+    assert cdm.mask_diagnostic(f"https://{host}/playready?key=%71%37", {"q7"}) == f"https://{host}/playready"
+    assert cdm.mask_diagnostic(f"https://{host}/playready?hdnea=fixture", set()) == f"https://{host}/playready"
 
 
 def test_cdm_masks_single_char_credentials_without_corrupting_identifiers():

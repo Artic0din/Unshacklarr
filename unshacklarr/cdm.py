@@ -23,7 +23,7 @@ from urllib.parse import unquote, urlsplit
 
 import yaml
 
-from unshacklarr.files import mask_credentials, shared_or_private, write_atomic
+from unshacklarr.files import mask_credentials, no_credentials, shared_or_private, write_atomic
 
 NAME = re.compile(r"[A-Za-z0-9][\w.@ -]{0,150}")  # device names as seen: letters, digits, _ . - @ and spaces
 SERVICE = re.compile(r"[A-Za-z0-9][\w-]{0,39}")
@@ -362,8 +362,8 @@ def _mask_secrets(text: str, secrets: set[str]) -> str:
 
 
 def mask_diagnostic(text: str, secrets: set[str]) -> str:
-    """Mask credentials in prose while keeping short values inside identifiers intact."""
-    masked = _mask_secrets(text, secrets)
+    """Mask credentials and strip URL queries in diagnostic prose while keeping short values inside identifiers intact."""
+    masked = _mask_secrets(no_credentials(text), secrets)
     short = sorted((value for value in secrets if 1 <= len(value) < 4), key=len, reverse=True)
     if not short:
         return masked

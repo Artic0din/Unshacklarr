@@ -26,7 +26,7 @@ def shared_or_private(folder: Path) -> int:
     return 0o660 if folder.stat().st_mode & 0o2020 == 0o2020 else PRIVATE
 
 
-CREDENTIALS = re.compile(r"//[^/\s]+@")  # http://user:password@host, through the last @ before a path: a password may hold @, ? or #
+CREDENTIALS = re.compile(r"//(?:[^/\s:?#]+:(?!\d+[?#])[^/\s]+|[^/\s?#]+)@")  # http://user:password@host, without consuming host?email=a@b queries
 
 
 SENSITIVE_QUERY = re.compile(
@@ -39,8 +39,20 @@ SENSITIVE_HEADER = re.compile(
 )
 # a query after anything (an absolute URL, a relative one as in "url: /seg.mp4?...", a JSON-escaped one, a bare file
 # name), never the ? ending a sentence; a fragment after a path, or one that carries a value. Linear on any text
-URL_QUERY = re.compile(r"(?<=\S)\?(?=[\w%&=])\S*")
-URL_FRAGMENT = re.compile(r"(?<!\S)([^\s#]+)(#\S*)")
+URL_QUERY = re.compile(r"(?<=\S)\?(?=[^\s\"'<>)\],;!?])(?:[^\s\"'<>)\]\\]|\\(?!\"|'))*")
+URL_FRAGMENT = re.compile(r"([^\s\"'<>(\[,#]+)(#(?:[^\s\"'<>)\]\\]|\\(?!\"|'))*)")
+
+
+def _strip_query(match: re.Match[str]) -> str:
+    token = match.group(0)
+    return token[len(token.rstrip(".,;:!?")):]
+
+
+def _strip_fragment(match: re.Match[str]) -> str:
+    prefix, frag = match.group(1), match.group(2)
+    if "/" not in prefix and "=" not in frag:
+        return match.group(0)
+    return prefix + frag[len(frag.rstrip(".,;:!?")):]
 
 
 def mask_credentials(text) -> str:
@@ -52,8 +64,8 @@ def mask_credentials(text) -> str:
 
 def no_credentials(text) -> str:
     """A public message: credentials masked, and no URL keeps its query or a fragment that may carry a token."""
-    masked = URL_QUERY.sub("", mask_credentials(text))
-    return URL_FRAGMENT.sub(lambda m: m[1] if "/" in m[1] or "=" in m[2] else m[0], masked)
+    masked = URL_QUERY.sub(_strip_query, mask_credentials(text))
+    return URL_FRAGMENT.sub(_strip_fragment, masked)
 
 
 PRIVATE_QUERY_KEY = re.compile(
