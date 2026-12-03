@@ -590,6 +590,13 @@ def test_inbox_translation_keeps_cjk_link_boundaries_and_double_spaces_in_paths(
                            "check its address in Settings › Connections › Unshackle"}
     zh_row = inbox_rows("zh-CN", [redirect])[0]
     assert zh_row["links"] == ["https://unshackle.lan:8888", "https://sso.lan/login"]
+    unicode_redirect = {"at": AT, "level": "error", "title": "Unshackle is unreachable",
+                        "message": "https://münchen.example/login redirects to https://sso.lan/anmeldung/übersicht, which is not unshackle serve's: "
+                                   "check its address in Settings › Connections › Unshackle"}
+    assert inbox_rows("zh-CN", [unicode_redirect])[0]["links"] == [
+        "https://münchen.example/login", "https://sso.lan/anmeldung/übersicht"]
+    assert inbox_rows("de", [unicode_redirect])[0]["links"] == [
+        "https://münchen.example/login", "https://sso.lan/anmeldung/übersicht"]
     spaced = "/volume1/media/downloads/" + "Silo.S01E03.2160p.WEB-DL.DDP5.1.Atmos.H.265/" * 7 + "Silo  Special.mkv"
     kept_spaced = {"at": AT, "level": "warning", "title": "Kept the existing file: Silo S01E03",
                    "message": f"The new download is in {spaced}; delete it or import it by hand."}

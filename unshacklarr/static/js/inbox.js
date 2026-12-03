@@ -18,8 +18,19 @@ async function refreshInbox() {
 }
 /* Text with its https links clickable; nothing of it ever read as HTML. */
 function linkified(text) {
-  return String(text || "").split(/(https:\/\/[^\s<>"\u0080-\uffff]+[^\s<>".,;:!?)\u0080-\uffff])/).map((part, i) =>
+  return String(text || "").split(/(https:\/\/[^\s<>"]+[^\s<>".,;:!?)])/).map((part, i) =>
     i % 2 ? el("a", { href: part, target: "_blank", rel: "noopener", textContent: part }) : part);
+}
+function linkifiedTranslated(text) {
+  const raw = String(text || ""), urls = [];
+  let mark = "\uE000";
+  while (raw.includes(mark)) mark += "\uE000";
+  const staged = raw.replace(/https:\/\/[^\s<>"]+[^\s<>".,;:!?)]/g, (u) => `${mark}${urls.push(u) - 1}${mark}`);
+  const out = trLines(staged);
+  if (!urls.length) return [out];
+  const split = new RegExp(`${mark}(\\d+)${mark}`);
+  return out.split(split).map((part, i) =>
+    i % 2 ? el("a", { href: urls[+part], target: "_blank", rel: "noopener", textContent: urls[+part] }) : part).filter(Boolean);
 }
 const copyCode = async (code) => { try { await navigator.clipboard.writeText(code); toast("Code copied"); } catch { /* on screen anyway */ } };
 /* One line per series and kind of news on a given day: "Downloaded · Faites entrer l'accusé" with its episodes. */
@@ -69,7 +80,7 @@ function inboxRow(g, n, cap = INBOX_EP_LIMIT) {  // the menu caps a job's episod
   const message = unaired ? [g.items.length > 1
     ? trWith("still not on {0}{1}.", unaired[2], tr(unaired[3]))
     : trWith("Aired {0}, still not on {1}{2}.", unaired[1], unaired[2], tr(unaired[3]))]
-    : i.message ? linkified(trLines(i.message)) : [];  // translated before its links are cut out: a line is one text
+    : i.message ? linkifiedTranslated(i.message) : [];  // keep original URL boundaries across translated punctuation
   const episodes = g.eps.slice().sort();
   const chips = episodes.slice(0, cap).map((e) => el("span", { textContent: e }));
   const extra = episodes.slice(cap);
