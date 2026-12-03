@@ -224,6 +224,11 @@ function drawConsole(liveOnly) {  // liveOnly: a tick of the live feed, the same
     recordActivityDetail(picked_run);
   }
   landOnLive = false;
+  // A queued card removed or promoted since last draw no longer has a waiting-* row to show.
+  if (picked_run?.startsWith("waiting-") && !runCards.some((c) => c.id === picked_run)) {
+    picked_run = null;
+    $("#con").classList.remove("open");
+  }
   // On a wide screen, something is always shown: what runs first, else the latest download.
   if (!picked_run && innerWidth > 700) picked_run = itemKey(liveItems[0] || jobsOf(runCards)[0]) || null;
   if (markPicked(picked_run) !== "downloads") return;
@@ -1146,7 +1151,7 @@ function cardActs(c) {
     signIn ? act("signin", "Fix sign-in", fixSignIn, "primary") : "",
     !live && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? act("retry", "Retry", retryRun, signIn ? "" : "primary") : "",
     !live && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? act("opts", "Retry with…", (card) => openRetryOptions(card)) : "",
-    !live ? act("delete", "Delete", deleteRun, "danger") : "",
+    !live && !c.id?.startsWith("waiting-") ? act("delete", "Delete", deleteRun, "danger") : "",
   ].filter(Boolean);
 }
 /* The service whose sign-in failed the attempt, and on which server (the first schema's single failure too): a retry
@@ -1173,9 +1178,9 @@ function runActs(c) {
     !live && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? el("button", { className: `btn small${signIn ? "" : " primary"}`, textContent: "Retry", dataset: { fk: "retry" }, onclick: (e) => retryRun(c, e.target) }) : "",
     !live && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? el("button", { className: "btn small", textContent: "Retry with…", dataset: { fk: "retry-with" },
       title: "Retry with other download options, this time only", onclick: () => openRetryOptions(c) }) : "",
-    !live ? el("button", { className: "btn small", textContent: "Save diagnostic", dataset: { fk: "diagnostic" }, title: "A file to attach to a GitHub issue: versions, settings and this attempt's log, without passwords, keys or tokens",
+    !live && !c.id?.startsWith("waiting-") ? el("button", { className: "btn small", textContent: "Save diagnostic", dataset: { fk: "diagnostic" }, title: "A file to attach to a GitHub issue: versions, settings and this attempt's log, without passwords, keys or tokens",
       onclick: () => downloadDiagnostic(c) }) : "",
-    !live ? el("button", { className: "btn small danger", textContent: "Delete", dataset: { focusKey: `delete:${c.id}`, fk: "delete" }, onclick: (e) => deleteRun(c, e.target) }) : "",
+    !live && !c.id?.startsWith("waiting-") ? el("button", { className: "btn small danger", textContent: "Delete", dataset: { focusKey: `delete:${c.id}`, fk: "delete" }, onclick: (e) => deleteRun(c, e.target) }) : "",
   ].filter(Boolean);
 }
 async function downloadDiagnostic(c) {
@@ -1461,6 +1466,10 @@ async function unqueue(c) {
     toast(`${c.sxxeyy} cancelled`);
   } catch {
     toast(`${c.sxxeyy} had already started: stop it from its card`);
+  }
+  if (typeof picked_run !== "undefined" && picked_run === c.id) {
+    picked_run = null;
+    if (typeof $ === "function") $("#con")?.classList.remove("open");
   }
   openActivity();
 }

@@ -1033,22 +1033,80 @@ const src = fs.readFileSync(process.argv[1], "utf8");
 const grab = (name) => src.match(new RegExp(`(?:async )?function ${name}\\b[\\s\\S]*?\\n}\\n`))[0];
 const posts = [];
 const card = { id: "waiting-736f6e6172722d346b-42", episodeId: 42, instance: "sonarr-4k", sxxeyy: "S01E02",
-  outcome: "running", waiting: true, paused: true };
-const ctx = {
-  runCards: [card], renderConsole() {}, toast() {}, openActivity() {},
-  el: (tag, props = {}, ...children) => ({ tag, ...props, children }),
-  isLive: (c) => c.outcome === "running",
-  setupButton: () => "",
-  signInAction: () => "",
-  api: async (path) => { posts.push(path); return {}; },
-};
-vm.createContext(ctx);
-vm.runInContext(["cancelLocally", "unqueue", "runActs"].map(grab).join("\n"), ctx);
+  series: "Show", outcome: "running", waiting: true, paused: true };
+const historyCard = { id: "20261204-013000-42", episodeId: 42, instance: "sonarr-4k", sxxeyy: "S01E02",
+  series: "Show", outcome: "cancelled", waiting: false, started: "2026-12-04T01:30:00Z" };
+function runCase(width, viaCancel) {
+  const classes = new Set(["open"]);
+  const stub = () => ({ textContent: "", value: "", hidden: false, classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) }, replaceChildren() {} });
+  const con = stub();
+  let rendered = null, nothing = 0, inflightLabels = null;
+  const ctx = {
+    innerWidth: width,
+    history: {},
+    document: { querySelectorAll: () => [] },
+    $: (sel) => (sel === "#con" ? con : stub()),
+    el: (tag, props = {}, ...children) => ({ tag, ...props, children }),
+    isLive: (c) => c.outcome === "running",
+    itemKey: (i) => (i ? (i.job ? `job:${i.job}` : i.id) : null),
+    itemRow: (i) => i,
+    emptyHistory: () => ({}),
+    drawRunningChips() {},
+    glideBars() {},
+    activityIsVisible: () => false,
+    recordActivityDetail() {},
+    markPicked: () => "downloads",
+    renderJob() {},
+    renderDetail: (c) => { rendered = { id: c.id, acts: ctx.runActs(c).map((a) => [a.textContent, a.dataset?.fk]) }; },
+    nothingPicked: () => { rendered = null; nothing += 1; },
+    setupButton: () => "",
+    signInAction: () => "",
+    toast() {},
+    api: async (path) => {
+      posts.push(path);
+      inflightLabels = ctx.runActs(ctx.runCards[0]).map((a) => a.textContent);
+      return {};
+    },
+    renderConsole: () => ctx.drawConsole(false),
+    openActivity: () => {
+      ctx.runCards = width > 700 ? [historyCard] : [historyCard];
+      ctx.renderConsole();
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`var runCards = [${JSON.stringify(card)}], picked_run = ${JSON.stringify(card.id)}, conFilter = "all", runsShown = 50, landOnLive = false;\n` +
+    ["jobsOf", "drawConsole", "cancelLocally", "unqueue", "runActs"].map(grab).join("\n"), ctx);
+  const initialLabels = ctx.runActs(ctx.runCards[0]).map((a) => a.textContent);
+  return (async () => {
+    if (viaCancel) {
+      const cancel = ctx.runActs(ctx.runCards[0]).find((a) => a.textContent === "Cancel");
+      await cancel.onclick();
+    } else {
+      ctx.openActivity();
+    }
+    return { initialLabels, inflightLabels, picked: ctx.picked_run, rendered, nothing, conOpen: classes.has("open") };
+  })();
+}
 (async () => {
-  const acts = ctx.runActs(card);
-  const cancel = acts.find((a) => a.textContent === "Cancel");
-  await cancel.onclick();
-  console.log(JSON.stringify({ labels: acts.map((a) => a.textContent), posts }));
+  const desktop = await runCase(1200, true);
+  const mobile = await runCase(600, true);
+  const externalRefresh = await runCase(1200, false);
+  console.log(JSON.stringify({ posts, desktop, mobile, externalRefresh }));
 })();
 """, str(JS / "activity.js"))
-    assert result == {"labels": ["Cancel"], "posts": ["/api/queue/42/remove?sonarr=sonarr-4k"]}
+    assert result["posts"] == [
+        "/api/queue/42/remove?sonarr=sonarr-4k",
+        "/api/queue/42/remove?sonarr=sonarr-4k",
+    ]
+    assert result["desktop"]["initialLabels"] == ["Cancel"]
+    assert "Delete" not in result["desktop"]["inflightLabels"]
+    assert "Save diagnostic" not in result["desktop"]["inflightLabels"]
+    assert result["desktop"]["picked"] == "20261204-013000-42"
+    assert result["desktop"]["rendered"]["id"] == "20261204-013000-42"
+    assert ["Delete", "delete"] in result["desktop"]["rendered"]["acts"]
+    assert result["mobile"]["picked"] is None
+    assert result["mobile"]["rendered"] is None
+    assert result["mobile"]["nothing"] == 1
+    assert result["mobile"]["conOpen"] is False
+    assert result["externalRefresh"]["picked"] == "20261204-013000-42"
+    assert result["externalRefresh"]["rendered"]["id"] == "20261204-013000-42"
