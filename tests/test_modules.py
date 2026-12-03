@@ -192,6 +192,9 @@ def test_public_errors_redact_unshackle_secret_header():
     ("https://cdn.example/seg.mp4?-mode=fixture&hdnea=value", "https://cdn.example/seg.mp4"),
     ("https://cdn.example/seg.mp4?!flag=1&hdnea=fixture", "https://cdn.example/seg.mp4"),
     ("https://cdn.example/seg.mp4?a=1)hdnea=fixture", "https://cdn.example/seg.mp4"),
+    ("https://cdn.example/seg.mp4?title=O'Connor&hdnea=fixture", "https://cdn.example/seg.mp4"),
+    ("https://[::1]#fixture", "https://[::1]"),
+    ("https://cdn.example/a,b#fixture", "https://cdn.example/a,b"),
     ("https://cdn.example?email=a@b.example&hdnea=fixture", "https://cdn.example"),
     ("https://[::1]?email=a@b.example&hdnea=fixture", "https://[::1]"),
     ('{"url":"https://cdn.example/seg.mp4?token=fixture","next":"y"}', '{"url":"https://cdn.example/seg.mp4","next":"y"}'),
@@ -223,6 +226,8 @@ def test_public_url_rules_are_linear():
     no_credentials("a/" * 50000 + " " + "c#" * 50000 + " " + "x" * 50000)
     assert time.monotonic() - start < 1
     assert display_argument("http://user:1234?pass@proxy:8080") == "http://***@proxy:8080"
+    assert display_argument("http://user:pa'ss)1@proxy:8080") == "http://***@proxy:8080"
+    assert no_credentials("http://user:pa'ss)1@proxy:8080/seg.mp4?hdnea=fixture") == "http://***@proxy:8080/seg.mp4"
 
 
 def test_local_paths_error_redacts_long_signed_query_before_slicing(tmp_path, monkeypatch):
