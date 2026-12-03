@@ -44,7 +44,7 @@ function setupState(key) {
   return setupEntry(key)?.state || null;
 }
 function setupSuperseded(key, seq, kind, priorError = null) {
-  if (seq <= (setupAction.get(key)?.seq ?? 0) || seq < (setupRequested.get(key) ?? 0)) return true;
+  if (seq <= (setupAction.get(key)?.seq ?? 0)) return true;
   const observed = setupObserved.get(key);
   if (!observed) return false;
   if (kind === "cancel") return SIGN_IN_FINISHED.includes(observed.state) && (observed.seq > seq || observed.arrivedAt >= seq);
@@ -69,7 +69,7 @@ function takeSetups(setups, seq) {
   };
   const staleActiveAfterAuth = (item) => {
     const key = setupKey(item.service, item.backend);
-    return SIGN_IN_ACTIVE.includes(item.state) && (setupAuthCutoff.get(key) ?? 0) >= seq;
+    return (SIGN_IN_ACTIVE.includes(item.state) || item.state === "error") && (setupAuthCutoff.get(key) ?? 0) >= seq;
   };
   if (seq < setupListSeq) {
     const completed = setups.filter(completesCurrent);

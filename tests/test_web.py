@@ -1735,13 +1735,20 @@ def test_one_time_authenticated_poll_is_not_dropped_while_attempt_is_active():
     assert sign_in_race([], "start", "busy", [0, STARTED], "cancel", [1, [TIMED_OUT]], "busy", [3, []], [2, CANCELLED]) == [
         "Signing in", "Pairing timed out", "Sign-in needed", "Sign-in needed",
     ]
-    # 3. status(authenticated) -> load([]) -> earlier busy(waiting) must not revive Waiting
-    assert sign_in_race([], "status", "busy", [0, [SIGNED_IN]], "load", [2, []], [1, [WAITING]]) == [
+    # 3. status, load, and busy all sent before any reply: status(authenticated) -> load([]) -> busy(waiting/error) stays cleared
+    assert sign_in_race([], "status", "load", "busy", [0, [SIGNED_IN]], [1, []], [2, [WAITING]]) == [
         "Signed in with pairing", "Sign-in needed", "Sign-in needed",
+    ]
+    assert sign_in_race([], "status", "busy", [0, [SIGNED_IN]], [1, [ERRORED]]) == [
+        "Signed in with pairing", "Signed in with pairing",
     ]
     # 4. Newer empty poll overtaking one-time authenticated while Start is still pending keeps Signed in
     assert sign_in_race([], "start", "status", "busy", [2, []], [1, [SIGNED_IN]], [0, STARTED]) == [
         "Sign-in needed", "Signed in with pairing", "Signed in with pairing",
+    ]
+    # 5. Cancel succeeding while Retry is pending and then failing keeps "Sign-in cancelled"
+    assert sign_in_race([ERRORED], "cancel", "start", [0, CANCELLED], [1, None]) == [
+        "Sign-in cancelled", "Sign-in cancelled",
     ]
 
 
