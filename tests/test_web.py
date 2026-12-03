@@ -6676,12 +6676,12 @@ def test_a_diagnostic_shows_no_secret_header_or_query_from_its_settings_card_or_
     from unshacklarr import web
     monkeypatch.setattr(web.sonarr_sync, "RUNS_DIR", tmp_path)
     lines = [line for line, _ in SECRET_SHAPES]
-    multiline = "Response headers:\r\nAuthorization: Bearer b3.r~1\r\nCookie: sid=c0o.k6"
+    multiline = "Response headers:\r\nX-Api-Key:\r\nAuthorization: Bearer b3.r~1\r\nCookie:\r\nX-Secret-Key: s3c~4\r\nAuthorization: Bearer\r\nCookie: sid=c0o.k6"
     (tmp_path / "r1.json").write_text(json.dumps({
         "tvdbId": 1, "series": "Show", "sxxeyy": "S01E01",
         "detail": lines, "raw": multiline, "single": "X-Api-Key: k3:y.3",
     }))
-    (tmp_path / "r1.log").write_text("\n".join([*lines, "X-Api-Key:"]) + "\n")
+    (tmp_path / "r1.log").write_text("\n".join([*lines, "X-Api-Key:", "Authorization: Bearer b3.r~1", "X-Api-Key:"]) + "\n")
     monkeypatch.setattr(web, "read_config", lambda: {"series": {}, "settings": {"headers": lines}})
     monkeypatch.setattr(web, "public_config", lambda c: c)
     text = web.diagnostic("r1")
