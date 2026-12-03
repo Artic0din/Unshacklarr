@@ -1390,6 +1390,24 @@ const promptState = (input) => {
     console.log(JSON.stringify({ controls: buttons.map((button) => button.textContent),
       primary: buttons.filter((button) => button.className.includes("primary")).map((button) => button.textContent), requests }));
   }
+  if (scenario === "add_another_profile") {
+    const opened = [];
+    box.openCookieDialog = (...args) => opened.push(args);
+    box.S.authentication = { HULU: { service: "HULU", backend: "", state: "unknown" }, OPEN: { service: "OPEN", backend: "", state: "anonymous" } };
+    box.S.authenticationMethods = { HULU: ["cookies"], OPEN: [] };
+    box.S.authenticationSetups = [];
+    const now = Math.floor(Date.now() / 1000), file = (profile) => ({ profile, count: 2, expires: now + 90 * 86400, updated: now });
+    vm.runInContext(`servicesCookies = ${JSON.stringify({ folder: "/cookies", files: { HULU: [file("default")], OPEN: [file("")] } })}`, box);
+    const buttons = (id) => {
+      box.renderServices();
+      return findAll(find(nodes["#sv-list"], (node) => node.id === id), (node) => node.tag === "button");
+    };
+    const hulu = buttons("sv-HULU"), open = buttons("sv-OPEN").map((button) => button.textContent);
+    hulu.find((button) => button.ariaLabel === "Add cookies for HULU")?.onclick();
+    vm.runInContext("servicesCookies.folder = null", box);
+    console.log(JSON.stringify({ hulu: hulu.map((button) => button.textContent), open, opened,
+      noFolder: buttons("sv-HULU").map((button) => button.textContent) }));
+  }
 })().catch((error) => { console.error(error); process.exit(1); });
 """
 
@@ -1511,7 +1529,7 @@ def test_each_service_row_joins_its_sign_in_and_its_cookie_files():
         # the daily check: its result, the stage that failed, and the search shown (not alerted) even when it missed the series
         "signIn": ["Sign-in needed", "Sign in again", "Daily check: sign-in failed now", "Tracks: Sign-in expired", "Search results: 4, series not among them"],
         "cookies": ["HULU.txt", "Expired", "1 cookie · updated today", "Replace", "Delete",
-                    "kids.txt", "Valid · 90 days left", "3 cookies · updated today", "Replace", "Delete"],
+                    "kids.txt", "Valid · 90 days left", "3 cookies · updated today", "Replace", "Delete", "Add"],
     }
     # another backend's row never gets the main Unshackle's cookie files, nor its series count
     assert rows["HULU · vpn"] == {
@@ -1520,11 +1538,11 @@ def test_each_service_row_joins_its_sign_in_and_its_cookie_files():
     }
     # a cookie-only sign-in only tests its cookie file: no sign-in button, a Check beside the file
     assert rows["ATVP"]["signIn"][0] == "Not checked yet" and rows["ATVP"]["tone"] == ""
-    assert rows["ATVP"]["cookies"] == ["ATVP.txt", "Valid · 90 days left", "15 cookies · updated today", "Check", "Replace", "Delete"]
-    # several files: the check uses its series' profile, so Check sits under them all, not beside one
+    assert rows["ATVP"]["cookies"] == ["ATVP.txt", "Valid · 90 days left", "15 cookies · updated today", "Check", "Replace", "Delete", "Add"]
+    # several files: the check uses its series' profile, so Check sits under them all, not beside one; one Add for another profile
     assert rows["ZONE"]["cookies"] == ["ZONE.txt", "Expired", "1 cookie · updated today", "Replace", "Delete",
-                                       "kids.txt", "Valid · 90 days left", "3 cookies · updated today", "Replace", "Delete", "Check"]
-    assert rows["EXTRA"]["cookies"] == ["EXTRA.txt", "Valid · 90 days left", "2 cookies · updated today", "Replace", "Delete"]  # its file is there: Replace, not Add
+                                       "kids.txt", "Valid · 90 days left", "3 cookies · updated today", "Replace", "Delete", "Check", "Add"]
+    assert rows["EXTRA"]["cookies"] == ["EXTRA.txt", "Valid · 90 days left", "2 cookies · updated today", "Replace", "Delete", "Add"]
     assert rows["OPEN"]["cookies"] == ["Not needed"] and rows["OPEN"]["used"] == ["1 series", "Show series"]
     assert rows["OPEN"]["signIn"][-1] == "Daily check skipped: relayed through another server"  # a relay-only service has no stages
     assert rows["EXTRA"]["signIn"][-2:] == ["Not checked yet", "Daily check passed now"]  # a skipped search shows no line
@@ -1563,8 +1581,16 @@ def test_an_unreadable_cookie_file_is_shown_as_such():
     # the server lists a file it can't read instead of failing the whole list; the row says so and asks for attention
     assert run_authentication_ui("unreadable_cookie_file") == {
         "attention": True,
-        "cookies": ["HULU.txt", "Unreadable", "Replace", "Delete"],  # its file is there: Replace, not Add
+        "cookies": ["HULU.txt", "Unreadable", "Replace", "Delete", "Add"],
     }
+
+
+def test_a_service_with_a_cookie_file_can_add_one_for_another_profile():
+    result = run_authentication_ui("add_another_profile")
+    assert result["hulu"] == ["Check", "Replace", "Delete", "Add"]
+    assert result["opened"] == [["HULU", "default", True]]  # the service fixed, the profile editable
+    assert result["open"] == ["Replace", "Delete"]  # a service that needs no cookies: nothing to add
+    assert result["noFolder"] == ["Check"]
 
 
 def test_validated_pairing_service_does_not_require_a_cookie_file():
