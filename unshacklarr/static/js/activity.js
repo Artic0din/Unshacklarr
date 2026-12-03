@@ -313,10 +313,12 @@ function jobState(j) {
 function jobRow(j) {
   const first = j.cards[0], st = jobState(j), key = `job:${j.job}`;
   const series = new Set(j.cards.map((c) => c.series)).size > 1 ? "Several series" : first.series;
+  const instances = [...new Set(j.cards.map((c) => c.instance).filter(Boolean))];
+  const instanceLabel = instances.length === 1 ? instances[0] : "";
   return el("button", { className: "crow job" + (key === picked_run ? " sel" : "") + hovering(`row:${key}`), ariaCurrent: String(key === picked_run), dataset: { hk: `row:${key}`, fk: `row:${key}` }, onclick: () => pickRun(key) },
     thumb(`row:${key}`, posterOf(first)),
     el("span", {}, el("b", {}, el("span", { textContent: series }), el("em", { textContent: `${j.cards.length} episodes` })),
-      el("small", { textContent: (st.live ? st.words : [...st.words, ...jobTotals(j)]).join(" · ") }),
+      el("small", { textContent: [instanceLabel, ...(st.live ? st.words : [...st.words, ...jobTotals(j)])].filter(Boolean).join(" · ") }),
       ...(st.live ? [el("span", { className: st.running ? "bar" : "bar idle" }, el("i", { style: `width:${st.progress}%`, dataset: { k: `row:${key}` } }))] : [])),
     st.live ? pulse()
       : el("span", { className: `chip o-${st.n.failed ? "failed" : st.n.stopped && !st.n.done ? "stopped" : "downloaded"}`,
@@ -435,10 +437,12 @@ function renderJob(j) {
     !st.live ? el("button", { className: "btn small danger", textContent: "Delete the job", dataset: { focusKey: `delete:${j.job}`, fk: "delete" }, title: "Removes every episode of this job from the history",
       onclick: (e) => deleteJob(j, e.target) }) : ""].filter(Boolean);
   $("#cd-foot").replaceChildren(...acts.map((b) => { const copy = b.cloneNode(true); copy.onclick = b.onclick; return copy; }));
+  const jobInstances = [...new Set(j.cards.map((c) => c.instance).filter(Boolean))];
+  const jobVia = jobInstances.length === 1 ? `${svcName(first.service)} · ${jobInstances[0]}` : svcName(first.service);
   const head = el("div", { className: "cd-head" }, thumb("detail", posterOf(first)),
     el("div", {}, el("h2", { textContent: title }),
-      el("small", { className: "line1", textContent: `${svcName(first.service)} · ${KIND[first.kind] || first.kind} · started ${day(started)} ${started.toLocaleTimeString(LOCALE)}` }),
-      el("small", { className: "line2" }, el("b", { textContent: svcName(first.service) }), `${KIND[first.kind] || first.kind} · ${day(started)} ${time(started)}`)),
+      el("small", { className: "line1", textContent: `${jobVia} · ${KIND[first.kind] || first.kind} · started ${day(started)} ${started.toLocaleTimeString(LOCALE)}` }),
+      el("small", { className: "line2" }, el("b", { textContent: jobVia }), `${KIND[first.kind] || first.kind} · ${day(started)} ${time(started)}`)),
     el("div", { className: "act" }, ...acts));
   // each count shows or hides its episodes: a job of 200 episodes, its failed ones alone in sight
   const counts = el("div", { className: "job-counts" }, ...(st.paused ? [el("span", { className: "paused" }, icon("pause", "inl"), "Paused: the next episode waits")] : []), ...[["done", "Done", "ok"], ["downloading", "Downloading", "now"], ["finishing", "Finishing", "now"],
@@ -458,7 +462,8 @@ function renderJob(j) {
     // redrawn each second rebuilt 200 cards and froze the page
     const still = !openCards.has(c.id) && (c.waiting || !isLive(c));
     const failure = failures.get(c.id), cause = failure ? (groupFailures ? "" : failure.label) : c.cause;
-    const sig = still && JSON.stringify([c.outcome, c.ended, cause, c.size, c.waiting, c.paused]);
+    const cancelling = typeof cancellingIds !== "undefined" && cancellingIds.has(c.id);
+    const sig = still && JSON.stringify([c.outcome, c.ended, cause, c.size, c.waiting, c.paused, c.instance || "", cancelling]);
     const kept = still && jobCards.get(c.id);
     if (kept && kept.sig === sig) return kept.li;
     const li = jobCard(c, cause);
@@ -484,16 +489,19 @@ function renderJob(j) {
       else { openCards.add(c.id); justOpened = c.id; if (isDownloading(c)) following = c.id; }
       renderConsole(); justOpened = null;
     };
+    const cancelling = typeof cancellingIds !== "undefined" && cancellingIds.has(c.id);
     if (c.outcome === "cancelled") return el("li", { className: "jcard cancelled" },  // never started: kept in sight, struck
       el("div", { className: "jhead" }, el("b", { className: "ep", textContent: c.sxxeyy }),
-        el("div", { className: "mid" }, el("small", { textContent: `Cancelled ${time(new Date(c.ended))}` })),
+        el("div", { className: "mid" }, el("small", { textContent: [c.instance, `Cancelled ${time(new Date(c.ended))}`].filter(Boolean).join(" · ") })),
         el("span", { className: "jstate", textContent: "Cancelled" }),
-        el("button", { type: "button", className: "jx again", dataset: { fk: `again:${c.id}` }, title: "Queue it again", ariaLabel: `Queue ${c.sxxeyy} again`, onclick: () => requeue(c) }, "↺")));
+        ...(cancelling ? [] : [el("button", { type: "button", className: "jx again", dataset: { fk: `again:${c.id}` }, title: "Queue it again", ariaLabel: `Queue ${c.sxxeyy} again`, onclick: () => requeue(c) }, "↺")])));
     if (c.waiting) return el("li", { className: "jcard queued" },  // not started: nothing to unfold, but it can be cancelled
       el("div", { className: "jhead" }, el("b", { className: "ep", textContent: c.sxxeyy }),
-        el("div", { className: "mid" }, el("div", { className: "steps mini", ariaHidden: "true" }, ...stepStates(c).filter((x) => x !== "skip").map(() => el("span")))),
+        el("div", { className: "mid" },
+          el("div", { className: "steps mini", ariaHidden: "true" }, ...stepStates(c).filter((x) => x !== "skip").map(() => el("span"))),
+          ...(c.instance ? [el("small", { textContent: c.instance })] : [])),
         el("span", { className: "jstate", textContent: "Queued" }),
-        el("button", { type: "button", className: "jx", dataset: { fk: `cancel:${c.id}` }, title: "Cancel", ariaLabel: `Cancel ${c.sxxeyy}`,
+        el("button", { type: "button", className: "jx", dataset: { fk: `cancel:${c.id}` }, title: "Cancel", ariaLabel: c.instance ? `Cancel ${c.sxxeyy} (${c.instance})` : `Cancel ${c.sxxeyy}`,
           onclick: () => unqueue(c) }, icon("x"))));
     return el("li", { className: `jcard ${tone}${open ? " open" : ""}${hovering(`card:${c.id}`)}`, dataset: { hk: `card:${c.id}` } },
       el("div", { className: "jrow" }, el("button", { type: "button", className: "jhead", ariaExpanded: String(open), dataset: { fk: `card:${c.id}` }, onclick: fold },
@@ -996,7 +1004,7 @@ function dropWaitingDetail(id, active = false) {
   if (typeof history !== "undefined" && history.state?.activity?.id === id) {
     const next = { ...history.state };
     delete next.activity;
-    const canPop = active || (!history.state?.inbox && (typeof activityIsVisible !== "function" || activityIsVisible()));
+    const canPop = !history.state?.inbox && (active || typeof activityIsVisible !== "function" || activityIsVisible());
     history.replaceState?.(next, "");
     if (canPop) history.back?.();
   }
