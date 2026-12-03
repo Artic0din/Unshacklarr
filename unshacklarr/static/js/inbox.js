@@ -55,8 +55,13 @@ function inboxRow(g, n, cap = INBOX_EP_LIMIT) {  // the menu caps a job's episod
   const art = el("span", { className: "inbox-art" }, ...(g.series?.poster ? [el("img", { src: g.series.poster, alt: "", loading: "lazy", onerror: (e) => e.target.remove() })] : []), mark);
   const when = new Date(i.at);
   // two lines: the series and its episodes; then what happened, in its colour, and the message
-  const kind = g.kind ? [el("span", { className: "inbox-kind", textContent: g.batch && g.items.length > 1 ? `${g.kind} · job` : g.kind })] : [];
-  const message = i.message ? linkified(g.items.length > 1 ? i.message.replace(/^Aired \S+, /, "") : i.message) : [];
+  // in its title's words ("Kept the existing file: {0}"): the languages translate the title, not its first words alone
+  const what = g.kind && tr(`${g.kind}: {0}`).replace(/\s*[:：]?\s*\{0\}$/, "");
+  const kind = what ? [el("span", { className: "inbox-kind", textContent: g.batch && g.items.length > 1 ? trWith("{0} · job", what) : what })] : [];
+  // a job's episodes aired on different days: its line keeps where, not when
+  const unaired = g.items.length > 1 && /^Aired \S+, still not on (\S+)(.*)\.$/.exec(i.message || "");
+  const message = unaired ? [trWith("still not on {0}{1}.", unaired[1], tr(unaired[2]))]
+    : i.message ? linkified(trLines(i.message)) : [];  // translated before its links are cut out: a line is one text
   const episodes = g.eps.slice().sort();
   const chips = episodes.slice(0, cap).map((e) => el("span", { textContent: e }));
   const extra = episodes.slice(cap);
@@ -76,7 +81,7 @@ function inboxRow(g, n, cap = INBOX_EP_LIMIT) {  // the menu caps a job's episod
   const open = () => {
     if (!String(getSelection()).trim()) closeInbox(() => g.series ? openDrawer(g.series) : openServiceRow(i.service));
   };
-  return el("div", { ...props, className: `${props.className} link`, role: "button", tabIndex: 0, title: g.series ? `Open ${g.name}` : trWith("Open {0}", svcName(i.service)), onclick: open,
+  return el("div", { ...props, className: `${props.className} link`, role: "button", tabIndex: 0, title: trWith("Open {0}", g.series ? g.name : svcName(i.service)), onclick: open,
     onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } } }, art, body, time);
 }
 const clearable = (items) => items.filter((i) => !(i.action && !i.action.done));  // what the server clears: all but what still waits for you
