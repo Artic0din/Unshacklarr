@@ -89,8 +89,9 @@ function renderSonarrState(st = S.health?.sonarr || {}, tested = false) {
 document.querySelectorAll("[data-health]").forEach((b) => b.onclick = () => openSettings(b.dataset.health));
 
 const CLEAR_CACHE_WHY = "Deletes Unshackle's cache, sign-ins included: services sign in again next time";
-let confirmingClear = false;  // the question under Maintenance is open
+let confirmingClear = false, unshackleDrawn = false;  // the question under Maintenance is open; status has been drawn once
 function renderUnshackleStatus(st) {
+  unshackleDrawn = true;
   const local = st.mode === "local";
   const dashboard = (st.caps || []).some((c) => c.name === "Dashboard" && c.ok);  // a remote serve's log, with its dashboard key
   $("#ux-run").replaceChildren(...(local ? [
@@ -179,7 +180,7 @@ function renderUnshackleStatus(st) {
         icon(t.installed ? "check" : "x", "inl"), t.name))))] : []));
 }
 async function loadUnshackleStatus() {
-  $("#u-status").replaceChildren(loading("Checking Unshackle…"));
+  if (!unshackleDrawn && !$("#u-status > .loading")) $("#u-status").replaceChildren(loading("Checking Unshackle…"));
   await refreshHealth(true);
 }
 async function restartUnshackle() {

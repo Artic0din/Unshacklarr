@@ -9,7 +9,7 @@ from test_ui_misc import JS, node
 
 PAGE = (Path(__file__).parents[1] / "unshacklarr" / "static" / "index.html").read_text()
 CSS = re.sub(r"/\*.*?\*/", "", load_css(), flags=re.S)
-LOADING = r'<div class="loading" role="status"><span class="spinner" aria-hidden="true"></span>([^<]+)</div>'
+LOADING = r'<div class="loading(?:\s+loading-hold)?" role="status"><span class="spinner" aria-hidden="true"></span>([^<]+)</div>'
 
 
 def selectors(group):
@@ -46,17 +46,80 @@ def test_a_loading_region_says_so_from_the_first_paint(region, script, loader):
         assert f'loading("{found[1]}")' in body[:body.index("\n}\n")]
 
 
-@pytest.mark.parametrize("region, least", [
-    ("#sv-list", 37.5),   # it starts about 300px down a 900px window: what is under it stays out of sight until the list comes
-    ("#cdm-list", 37.5),  # the same room for the devices, under the services
-    ("#u-status", 15),    # Unshackle's queue, maintenance and tools: about 300px wide open
+@pytest.mark.parametrize("selector, least", [
+    ("#sv-list > .loading", 37.5),               # it starts about 300px down a 900px window: what is under it stays out of sight until the list comes
+    ("#cdm-list > .loading", 37.5),              # the same room for the devices, under the services
+    ("#u-status > .loading.loading-hold", 15),   # Unshackle's queue, maintenance and tools: about 300px wide open, initial load only
 ])
-def test_a_loading_region_keeps_grey_rows_as_tall_as_what_comes(region, least):
-    assert any("flex-wrap: wrap" in body for body in rules(f"{region} > .loading"))  # the rows under the status, not beside it
-    rows = rules(f"{region} > .loading::after")
+def test_a_loading_region_keeps_grey_rows_as_tall_as_what_comes(selector, least):
+    assert any("flex-wrap: wrap" in body for body in rules(selector))  # the rows under the status, not beside it
+    rows = rules(f"{selector}::after")
     assert any('content: ""' in body for body in rows) and any("var(--well)" in body for body in rows)  # the wall's skeleton grey
     heights = [float(h) for body in rows for h in re.findall(r"(?<![\w-])height: ([\d.]+)rem", body)]
     assert heights and heights[-1] >= least
+
+
+def test_failed_lists_keep_their_place_and_unshackle_restart_does_not_reopen_skeleton():
+    """503 errors keep the list container height steady; returning to Connections or restarting Unshackle does not bring back the 16rem skeleton."""
+    for region in ("#sv-list", "#cdm-list"):
+        assert any("min-height: 40rem" in body for body in rules(f"{region}:has(> .failed)"))
+    assert not rules("#u-status > .loading::after")
+    result = node(r"""
+const src = fs.readFileSync(process.argv[1], "utf8");
+const pick = (name) => src.match(new RegExp(`(?:async )?function ${name}\\b[\\s\\S]*?\\n}\\n`))[0];
+const writes = [];
+const uStatus = { replaceChildren: (...kids) => writes.push(kids) };
+const stub = { replaceChildren() {}, querySelector: () => null };
+const ctx = {
+  S: { config: { settings: {} } },
+  $: (sel) => (sel === "#u-status" ? uStatus : sel === "#u-status > .loading" ? null : stub),
+  el: (tag, props = {}, ...children) => ({ tag, ...props, children }),
+  loading: (text) => ({ loading: text }),
+  refreshHealth: async () => {},
+};
+vm.createContext(ctx);
+vm.runInContext(`let confirmingClear = false, unshackleDrawn = false;\n${pick("renderUnshackleStatus")}\n${pick("loadUnshackleStatus")}`, ctx);
+(async () => {
+  ctx.renderUnshackleStatus({ ok: false, error: "Can't reach unshackle serve" });
+  const afterError = writes.length;
+  await ctx.loadUnshackleStatus();
+  console.log(JSON.stringify({ afterError, afterReturn: writes.length }));
+})();
+""", str(JS / "settings-services.js"))
+    assert result == {"afterError": 1, "afterReturn": 1}
+
+
+def test_services_growth_keeps_devices_anchored_when_deep_linked():
+    """When Services expands above an in-view Devices section, scrollBy compensates synchronously before paint."""
+    result = node(r"""
+const src = fs.readFileSync(process.argv[1], "utf8");
+const pick = (name) => src.match(new RegExp(`(?:async )?function ${name}\\b[\\s\\S]*?\\n}\\n`))[0];
+let cdmTop = 118;
+const scrolled = [];
+const stub = () => ({ textContent: "", className: "", replaceChildren() {}, querySelector: () => stub(), querySelectorAll: () => [] });
+const svList = { replaceChildren() { cdmTop += 2273; }, querySelector: () => null };
+const cdmSec = { getBoundingClientRect: () => ({ top: cdmTop }) };
+const ctx = {
+  scrollY: 1300,
+  innerHeight: 844,
+  scrollBy: (o) => scrolled.push(o),
+  document: { activeElement: null, querySelector: () => null, querySelectorAll: () => [] },
+  S: { authentication: {}, config: { settings: {} } },
+  SERVICE_COLUMNS: [],
+  $: (sel) => (sel === "#sv-list" ? svList : sel === "#cdm-sec" ? cdmSec : stub()),
+  el: (tag, props = {}, ...children) => ({ tag, ...props, children }),
+  serviceModels: () => [],
+  signInCounts: () => ({ confirmed: 0 }),
+  signInSummary: () => "",
+  paintServicesBadge() {},
+  revealService() {},
+};
+vm.createContext(ctx);
+vm.runInContext(`let servicesCookies = null, servicesDrawn = "", servicesAsked = 0;\n${pick("renderServices")}`, ctx);
+ctx.renderServices();
+console.log(JSON.stringify(scrolled));
+""", str(JS / "services.js"))
+    assert result == [{"top": 2273}]
 
 
 def test_the_loading_rows_pulse_like_the_walls_and_stand_still_for_reduced_motion():
