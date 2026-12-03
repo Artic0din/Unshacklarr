@@ -349,7 +349,7 @@ def test_adding_cookies_never_saves_over_a_profile_that_has_a_file():
 const saved = [];
 const ctx = sandbox({ failed: (t) => new Fake("div", { role: "alert", text: t }), S: { services: ["HULU", "ZONE"] }, svcName: (s) => s,
   servicesCookies: { folder: "/cookies", files: { HULU: [{ profile: "default" }, { profile: "kids" }] } },
-  api: async (_, options) => { saved.push(JSON.parse(options.body).profile); return { count: 1 }; } });
+  api: async (_, options) => { const b = JSON.parse(options.body); saved.push([b.profile, b.overwrite]); return { count: 1 }; } });
 $("#cookie-dialog").showModal = $("#cookie-dialog").close = () => {};
 vm.runInContext(read(process.argv[2]), ctx);
 const profile = $("#ck-profile");
@@ -360,7 +360,11 @@ const save = () => { $("#ck-text").value = "cookies"; return $("#ck-form").onsub
   out.first = [profile.value, profile.disabled];
   ctx.openCookieDialog("HULU", "default", true);
   out.another = [profile.value, profile.disabled];
-  profile.value = "kids";
+  profile.value = "   ";
+  await save();
+  out.blank = { saved: [...saved], said: $("#ck-error").textContent, invalid: profile.getAttribute("aria-invalid"), focused: profile.focused === true };
+  profile.focused = false;
+  profile.value = "Kids";
   await save();
   out.taken = { saved: [...saved], said: $("#ck-error").textContent, invalid: profile.getAttribute("aria-invalid"),
     described: profile.getAttribute("aria-describedby"), focused: profile.focused === true };
@@ -377,10 +381,11 @@ const save = () => { $("#ck-text").value = "cookies"; return $("#ck-form").onsub
     assert seen == {
         "first": ["default", False],
         "another": ["", False],  # "default" has its file: not offered again
+        "blank": {"saved": [], "said": "Enter a profile name.", "invalid": "true", "focused": True},
         "taken": {"saved": [], "said": "This profile already has a cookie file. Pick another name, or use Replace on that file.",
                   "invalid": "true", "described": "ck-error", "focused": True},
         "edited": [None, 0],
-        "saved": ["work", "kids"],  # a new profile when adding; Replace still writes over its own file
+        "saved": [["work", False], ["kids", True]],  # Add forbids overwrite; Replace allows it
     }
 
 

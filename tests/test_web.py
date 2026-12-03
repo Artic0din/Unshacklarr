@@ -1593,6 +1593,46 @@ def test_a_service_with_a_cookie_file_can_add_one_for_another_profile():
     assert result["noFolder"] == ["Check"]
 
 
+def test_save_cookies_refuses_overwrite_when_adding(tmp_path, monkeypatch):
+    from aiohttp.test_utils import TestClient, TestServer
+    monkeypatch.setenv("UNSHACKLARR_DATA", str(tmp_path))
+    import unshacklarr.sync
+    import unshacklarr.web
+    importlib.reload(unshacklarr.sync)
+    web = importlib.reload(unshacklarr.web)
+    folder = tmp_path / "Cookies"
+    auth = {"password": "synth-hash", "secret": "synth-signing"}
+    web.write_config({**web.read_config(), "auth": auth})
+    first = ".x.tv\tTRUE\t/\tFALSE\t0\tsid\tfirst-token"
+    second = ".x.tv\tTRUE\t/\tFALSE\t0\tsid\tsecond-token"
+
+    async def run():
+        async with TestClient(TestServer(web.app)) as client:
+            monkeypatch.setitem(web.sonarr_sync.SETTINGS, "cookies_dir", str(folder))
+            client.session.cookie_jar.update_cookies({web.SESSION_COOKIE: web.session_value(auth)})
+
+            async def post(payload):
+                return await client.post("/api/cookies", headers={"X-Unshackle": "1"}, json=payload)
+
+            assert (await post({"service": "HULU", "profile": "kids", "text": first, "overwrite": False})).status == 200
+            saved = folder / "HULU" / "kids.txt"
+            before = saved.read_bytes()
+            for dup in ("kids", "Kids"):
+                res = await post({"service": "HULU", "profile": dup, "text": second, "overwrite": False})
+                assert res.status == 400 and "already has a cookie file" in await res.text()
+            for blank in ("", "   "):
+                res = await post({"service": "HULU", "profile": blank, "text": second, "overwrite": False})
+                assert res.status == 400
+            assert not (folder / "HULU.txt").exists()
+            assert (await post({"service": "HULU", "profile": "work", "text": second, "overwrite": "no"})).status == 400
+            assert saved.read_bytes() == before
+            assert (await post({"service": "HULU", "profile": "work", "text": second, "overwrite": False})).status == 200
+            assert (await post({"service": "HULU", "profile": "kids", "text": second, "overwrite": True})).status == 200
+            assert b"second-token" in saved.read_bytes()
+
+    asyncio.run(run())
+
+
 def test_validated_pairing_service_does_not_require_a_cookie_file():
     assert run_authentication_ui("validated_pairing_without_cookies") == {
         "attention": False,

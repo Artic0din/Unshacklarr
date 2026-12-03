@@ -286,8 +286,15 @@ def path_for(folder: Path, service: str, profile: str) -> Path:
     check_name(service, "service")
     return folder / f"{service}.txt" if not profile else folder / service / f"{check_name(profile, 'profile')}.txt"
 
-def save(folder: Path, service: str, profile: str, text: str) -> dict:
+def save(folder: Path, service: str, profile: str, text: str, *, overwrite: bool = True) -> dict:
+    if not overwrite:
+        check_name(profile, "profile")
     path = path_for(folder, service, profile)
+    if not overwrite and (
+        path.exists()
+        or (path.parent.is_dir() and any(f.stem.casefold() == profile.casefold() for f in path.parent.glob("*.txt")))
+    ):
+        raise CookieError("This profile already has a cookie file. Pick another name, or use Replace on that file.")
     content = normalise(text)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_atomic(path, content, shared_or_private(path.parent))  # session secrets: never other users

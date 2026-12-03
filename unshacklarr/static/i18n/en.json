@@ -984,6 +984,7 @@
  "Enter": [],
  "Enter Sonarr's API key": [],
  "Enter Sonarr's URL": [],
+ "Enter a profile name.": [],
  "Enter the API key of {0}": [
   "name"
  ],
