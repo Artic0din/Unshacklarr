@@ -5742,6 +5742,7 @@ def test_a_series_is_found_by_name_on_its_service(tmp_path, monkeypatch):
             raise web.UnshackleError("unshackle serve: Search is not supported by NF")
         return {"results": [{"id": "123", "title": "Show", "label": "SERIES", "description": "x" * 500, "url": "https://tf1/show"}, {"title": "no id"}]}
     monkeypatch.setattr(web.UNSHACKLE, "call", serve)
+    monkeypatch.setattr(web.UNSHACKLE, "dl_config", lambda: {})
     web.app._middlewares = type(web.app._middlewares)([web.same_origin_only])  # logged in, for this test
 
     async def go():
@@ -5755,6 +5756,37 @@ def test_a_series_is_found_by_name_on_its_service(tmp_path, monkeypatch):
     assert found[0] == 200 and found[1]["results"] == [{"id": "123", "title": "Show", "label": "SERIES", "description": "x" * 240, "url": "https://tf1/show"}]
     assert asked[0] == {"profile": "alt", "service": "TF1", "query": "Show"}  # the series' own profile
     assert unsupported == (400, "NF can't be searched: paste the series' URL instead") and empty[0] == 400
+
+
+def test_searches_and_listings_sign_in_as_unshackle_yaml_says(tmp_path, monkeypatch):
+    # #326: serve does not apply unshackle.yaml's dl:, so a lookup sent without it used another account, or no proxy
+    from aiohttp.test_utils import TestClient, TestServer
+    monkeypatch.setenv("UNSHACKLARR_DATA", str(tmp_path))
+    import unshacklarr.sync
+    import unshacklarr.web
+    importlib.reload(unshacklarr.sync)
+    web = importlib.reload(unshacklarr.web)
+    asked = []
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, json=None, **_: asked.append(json) or {"results": [], "titles": []})
+    monkeypatch.setattr(web.UNSHACKLE, "services", lambda: [])
+    monkeypatch.setattr(web.UNSHACKLE, "dl_config", lambda: {"profile": "yaml", "proxy": "http://yaml:3128", "remote": True, "server": "far",
+                                                             "TF1": {"no_proxy": True}})
+    web.app._middlewares = type(web.app._middlewares)([web.same_origin_only])  # logged in, for this test
+
+    async def search():
+        async with TestClient(TestServer(web.app)) as client:
+            r = await client.post("/api/series/search", json={"show": {"service": "TF1", "options": {"--profile": "alt"}}, "query": "Show"},
+                                  headers={"X-Unshackle": "1"})
+            return r.status
+
+    assert asyncio.run(search()) == 200
+    web.list_titles({"service": "TF1", "title": "https://tf1/show"})
+    web.search_series_url("TF1", "Show")
+    web.page_of_season({"service": "TF1", "title": "https://tf1/show"}, "Show", 1)
+
+    yaml = {"proxy": "http://yaml:3128", "no_proxy": True}  # never its relay
+    assert [{k: v for k, v in p.items() if k not in ("service", "query", "title_id")} for p in asked] == [
+        {"profile": "alt", **yaml}, *[{"profile": "yaml", **yaml}] * 3]  # the series' own profile first
 
 
 def test_other_servers_keep_their_key_hidden_and_ladders_are_checked(tmp_path, monkeypatch):

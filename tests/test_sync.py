@@ -6610,6 +6610,40 @@ def test_a_service_profile_is_not_the_account_profile(tmp_path, monkeypatch):
     assert sync.serve_params(show, {})["service_params"] == {"profile": "PRK_DO"}
 
 
+def test_a_programme_search_and_listing_sign_in_as_unshackle_yaml_says(tmp_path, monkeypatch):
+    # #326: serve does not apply unshackle.yaml's dl:, so a lookup sent without it used another account, or no proxy
+    sync = load(tmp_path, monkeypatch)
+    asked = []
+
+    class Serve:
+        def services(self):
+            return []
+
+        def dl_config(self):
+            return {"profile": "yaml", "proxy": "http://yaml:3128", "remote": True, "server": "far", "quality": 1080,
+                    "iP": {"no_proxy": True}}
+
+        def call(self, method, path, json=None):
+            asked.append(json)
+            return {"results": [{"id": "p", "title": "Wonder"}]} if path == "/api/search" else {"titles": [{"type": "movie", "name": "Wonder"}]}
+    monkeypatch.setattr(sync, "backend_for", lambda tag, config=None: Serve())
+    ep = {"id": 1, "seasonNumber": 2026, "episodeNumber": 1, "title": "Wonder", "airDate": "2026-01-01"}
+
+    sync.programme_for({"service": "iP", "programmes": True}, ep, {}, True)
+
+    sent = [{k: v for k, v in p.items() if k not in ("service", "query", "title_id")} for p in asked]
+    assert sent == [{"profile": "yaml", "proxy": "http://yaml:3128", "no_proxy": True}] * 2  # never its relay, nor its quality
+
+
+def test_the_series_own_profile_and_proxy_win_over_unshackle_yaml(tmp_path, monkeypatch):
+    sync = load(tmp_path, monkeypatch)
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: {"profile": "yaml", "proxy": "http://yaml:3128", "no_proxy": True})
+    config = {"defaults": {"--proxy": "http://every:3128"}, "service_defaults": {"MLT": {"options": {"--remote": True, "--server": "far"}}}}
+    show = {"service": "MLT", "title": "x", "options": {"--profile": "mine"}}
+
+    assert sync.serve_params(show, config) == {"profile": "mine", "proxy": "http://every:3128", "no_proxy": True, "remote": True, "server": "far"}
+
+
 def test_a_retry_goes_before_the_episodes_still_to_come(tmp_path, monkeypatch):
     # In its job, a retried episode is next; on its own, it gets the first slot free, the job running lending its own
     import threading, time
