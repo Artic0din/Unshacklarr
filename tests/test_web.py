@@ -7413,6 +7413,12 @@ def test_roman_part_numbers_find_their_own_episode():
     # unspaced slash after digit still splits stories; swapped part numbers never match; tens compounds do not cross-match
     unspaced_service = [{"season": 1, "number": 1, "name": "The Ambush Part 1/The Escape Part II"}]
     assert {k: m["episodeId"] for k, m in match_by_title(unspaced_service, joined_sonarr, []).items()} == {"S01E01": 13}
+    # A standalone exact service episode keeps its match instead of losing it to a joined title's first-story rescue
+    both_service = [
+        {"season": 1, "number": 1, "name": "The Ambush Part 1"},
+        {"season": 1, "number": 2, "name": "The Ambush Part 1 / The Escape Part 2"},
+    ]
+    assert {k: m["episodeId"] for k, m in match_by_title(both_service, joined_sonarr[:1], []).items()} == {"S01E01": 13}
     from unshacklarr.web import same_title
     assert not same_title(plain_title("The Ambush Part 1 / The Escape Part 2"), plain_title("The Ambush Part 2 / The Escape Part 1"))
     assert plain_title("Show Part Twenty One") == "show part 21"

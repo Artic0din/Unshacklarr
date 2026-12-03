@@ -5352,7 +5352,7 @@ def match_by_title(service_eps: list[dict], sonarr_eps: list[dict], tmdb_eps: li
         hits = [(other, id_) for other, id_ in named if same_title(name, other)]
         if (first := first_story(t.get("name"))) and len(first) >= 8 and last_number(first) != last_number(name):
             seen = {id_ for _, id_ in hits}
-            hits.extend((other, id_) for other, id_ in named if other == first and id_ not in seen)
+            hits.extend((other, id_) for other, id_ in named if other == first and id_ not in seen and not elsewhere(id_, name))
         return hits
 
     fits = [fits_title(t, name) for t, name in listed]
