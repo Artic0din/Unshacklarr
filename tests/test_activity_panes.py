@@ -984,3 +984,43 @@ ctx.showLanguages();
 console.log(JSON.stringify(docks));
 """, str(JS / "activity.js"))
     assert shown == [None]
+
+
+QUEUE_AGAIN_THEN_CANCEL = r"""
+const fs = require("fs"), vm = require("vm");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const grab = (name) => src.match(new RegExp(`(?:async )?function ${name}\\b[\\s\\S]*?\\n}\\n`))[0];
+const cancelled = JSON.parse(process.argv[2]);
+const posts = [];
+const ctx = { TextEncoder, runCards: [cancelled], renderConsole() {}, toast() {}, openActivity() {},
+  api: async (path) => { posts.push(path); return {}; } };
+vm.createContext(ctx);
+vm.runInContext(["cancelLocally", "requeue", "unqueue"].map(grab).join("\n"), ctx);
+(async () => {
+  await ctx.requeue(cancelled);
+  const queued = ctx.runCards[0];
+  await ctx.unqueue(queued);
+  console.log(JSON.stringify({ id: queued.id, removed: posts[1] }));
+})();
+"""
+
+
+def test_a_card_queued_again_from_activity_is_the_one_its_sonarr_queues_and_cancels():
+    # Queued again, a cancelled card shows at once under the id the server gives it, another Sonarr's episode 42 never
+    # under the main Sonarr's; its cross then cancels that Sonarr's episode
+    from urllib.parse import parse_qs, urlsplit
+
+    from unshacklarr import sync
+    ep = {"id": 42, "seasonNumber": 1, "episodeNumber": 2, "series": {"title": "Show", "tvdbId": 7}}
+    ids = set()
+    for sonarr in ("", "sonarr-4k", "Anime HD"):
+        with sync.on_instance({"name": sonarr} if sonarr else None):
+            server = sync.queued_card(ep, {"service": "TEST"}, "manual", "J")["id"]
+        cancelled = {"id": "run1", "episodeId": 42, "batch": "J", "outcome": "cancelled", **({"instance": sonarr} if sonarr else {})}
+        page = node(QUEUE_AGAIN_THEN_CANCEL, str(JS / "activity.js"), json.dumps(cancelled))
+        assert page["id"] == server
+        removed = urlsplit(page["removed"])
+        assert removed.path == "/api/queue/42/remove"
+        assert parse_qs(removed.query) == ({"sonarr": [sonarr]} if sonarr else {})
+        ids.add(server)
+    assert len(ids) == 3 and "waiting-42" in ids
