@@ -363,7 +363,7 @@ def _mask_secrets(text: str, secrets: set[str]) -> str:
 
 def mask_diagnostic(text: str, secrets: set[str]) -> str:
     """Mask credentials and strip URL queries in diagnostic prose while keeping short values inside identifiers intact."""
-    masked = _mask_secrets(no_credentials(text), secrets)
+    masked = no_credentials(_mask_secrets(text, secrets))
     short = sorted((value for value in secrets if 1 <= len(value) < 4), key=len, reverse=True)
     if not short:
         return masked

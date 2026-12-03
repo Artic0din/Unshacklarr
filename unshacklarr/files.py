@@ -27,51 +27,69 @@ def shared_or_private(folder: Path) -> int:
 
 
 CREDENTIALS = re.compile(r"//[^/\s]+@")  # http://user:password@host, through the last @ before a path: a password may hold @, ? or #
-HOST_PORT = re.compile(r"[^:]+:\d+")
 
 
 SENSITIVE_QUERY = re.compile(
-    r"([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret)=)[^&#\s\"<>)\]]+",
+    r"([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret)=)([^&#\s\"<>]+)",
     re.IGNORECASE,
 )
 SENSITIVE_HEADER = re.compile(
-    r"\b(Authorization:\s*(?:Bearer|Basic)\s+|(?:X-Api-Key|X-Secret-Key|Api-Key):\s*)\S+|\b((?:Set-)?Cookie:)\s*[^\r\n]+",
+    r"\b(Authorization:[ \t]*(?:Bearer|Basic)[ \t]+|(?:X-Api-Key|X-Secret-Key|Api-Key):[ \t]*)\S+|\b((?:Set-)?Cookie:)[ \t]*[^\r\n]+",
     re.IGNORECASE,
 )
 # a query after anything (an absolute URL, a relative one as in "url: /seg.mp4?...", a JSON-escaped one, a bare file
 # name), never the ? ending a sentence; a fragment after a path, or one that carries a value. Linear on any text
-URL_QUERY = re.compile(r"(?<=\S)\?(?=[^\s\"'<>)\],;?])(?!!+(?:[\s\"'<>)\],;?]|$))(?:[^\s\"<>\]\\]|\\(?!\"))*")
-URL_FRAGMENT = re.compile(r"(?<![^\s\"'<>(#])([^\s\"'<>(#]+)(#(?:[^\s\"<>\]\\]|\\(?!\"))*)")
+URL_QUERY = re.compile(
+    r"(?<=\S)\?(?![\s\"<>]|$)(?!(?:[!?'\",;)\]])+(?:[\s\"<>]|$))(?:[^\s\"<>\\]|\\(?!\"))*"
+)
+URL_FRAGMENT = re.compile(
+    r"(?<![^\s\"'<>(\[#])([^\s\"'<>(\[#][^\s\"<>#]*)(#(?:[^\s\"<>\\]|\\(?!\"))*)"
+)
 
 
 def _mask_userinfo(match: re.Match[str]) -> str:
     seg = match.group(0)[2:-1]
-    before_q, sep, after_q = seg.partition("?")
-    if sep and "@" not in before_q and (
-        ":" not in before_q
-        or before_q.startswith("[")
-        or (HOST_PORT.fullmatch(before_q) and "=" in after_q)
-    ):
+    before_q, sep, _ = seg.partition("?")
+    if sep and "@" not in before_q and (":" not in before_q or before_q.startswith("[")):
         return match.group(0)
     return "//***@"
 
 
+def _mask_sensitive_query(match: re.Match[str]) -> str:
+    prefix, val = match.group(1), match.group(2)
+    tail = ""
+    while val:
+        ch = val[-1]
+        if ch in ".,;:!?'\"":
+            tail = ch + tail
+            val = val[:-1]
+        elif ch == ")" and val.count(")") > val.count("("):
+            tail = ch + tail
+            val = val[:-1]
+        elif ch == "]" and val.count("]") > val.count("["):
+            tail = ch + tail
+            val = val[:-1]
+        else:
+            break
+    return f"{prefix}***{tail}" if val else f"{prefix}***"
+
+
 def _strip_query(match: re.Match[str]) -> str:
     token = match.group(0)
-    return token[len(token.rstrip(".,;:!?)'")):]
+    return token[len(token.rstrip(".,;:!?)'\"]")):]
 
 
 def _strip_fragment(match: re.Match[str]) -> str:
     prefix, frag = match.group(1), match.group(2)
     if "/" not in prefix and "=" not in frag:
         return match.group(0)
-    return prefix + frag[len(frag.rstrip(".,;:!?)'")):]
+    return prefix + frag[len(frag.rstrip(".,;:!?)'\"]")):]
 
 
 def mask_credentials(text) -> str:
     """Credentials in URLs and HTTP metadata masked, the rest as written: what tells whether a value holds a secret."""
     masked = CREDENTIALS.sub(_mask_userinfo, str(text))
-    masked = SENSITIVE_QUERY.sub(r"\1***", masked)
+    masked = SENSITIVE_QUERY.sub(_mask_sensitive_query, masked)
     return SENSITIVE_HEADER.sub(lambda match: f"{(match.group(1) or match.group(2)).rstrip()} ***", masked)
 
 

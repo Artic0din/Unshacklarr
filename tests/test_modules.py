@@ -248,9 +248,21 @@ def test_a_displayed_argument_keeps_a_harmless_query():
 
 
 def test_a_remote_cdm_address_keeps_a_harmless_query():
+    from unshacklarr.files import mask_credentials, no_credentials
     host = lambda address: remote_view({"name": "remote", "type": "widevine", "host": address})["host"]
     assert host("https://cdm.example/api?language=en") == "https://cdm.example/api?language=en"
     assert host("https://cdm.example/api?token=fixture") == "https://cdm.example/api?token=***"
+    assert host("https://cdm.example/api?token=)fixture-secret") == "https://cdm.example/api?token=***"
+    assert mask_credentials("(https://cdm.example/api?token=fixture)") == "(https://cdm.example/api?token=***)"
+    assert mask_credentials("http://user:1234?name=value@proxy:8080") == "http://***@proxy:8080"
+    assert display_argument("http://user:1234?part=fixture@proxy:8080") == "http://***@proxy:8080"
+    assert no_credentials("https://cdn.example/seg.mp4?ids[]=1&hdnea=fixture") == "https://cdn.example/seg.mp4"
+    for prefix in (";", ",", "'"):
+        assert no_credentials(f"https://cdn.example/seg.mp4?{prefix}hdnea=fixture") == "https://cdn.example/seg.mp4"
+    assert no_credentials("https://cdn.example/o'neill/seg.mp4#token=secret") == "https://cdn.example/o'neill/seg.mp4"
+    assert no_credentials("[https://cdn.example/seg.mp4#token=secret]") == "[https://cdn.example/seg.mp4]"
+    from unshacklarr import cdm
+    assert cdm.mask_diagnostic("abcd?efgh", {"abcd?efgh"}) == "***"
 
 
 def test_cookie_files_are_read_saved_and_kept_in_their_folder(tmp_path):

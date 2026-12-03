@@ -176,10 +176,17 @@ async function responseError(response) {
   const detail = (await response.text()).trim();
   const reason = response.statusText ? `: ${response.statusText}` : "";
   const safeDetail = detail && !/^\s*</.test(detail) ? detail
-    .replace(/\/\/[^:/@\s]*:[^/@\s]+@/g, "//***@")
-    .replace(/([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret)=)[^&#\s]+/gi, "$1***")
-    .replace(/\b(Authorization:\s*(?:Bearer|Basic)\s+|(?:X-Api-Key|X-Secret-Key|Api-Key):\s*)\S+|\b((?:Set-)?Cookie:)\s*[^\r\n]+/gi,
-      (_, authorization, cookie) => `${(authorization || cookie).trimEnd()} ***`) : "";
+    .replace(/\/\/[^/\s]+@/g, (m) => {
+      const seg = m.slice(2, -1), q = seg.indexOf("?");
+      const beforeQ = q >= 0 ? seg.slice(0, q) : seg;
+      return q >= 0 && !beforeQ.includes("@") && (!beforeQ.includes(":") || beforeQ.startsWith("[")) ? m : "//***@";
+    })
+    .replace(/\b(Authorization:[ \t]*(?:Bearer|Basic)[ \t]+|(?:X-Api-Key|X-Secret-Key|Api-Key):[ \t]*)\S+|\b((?:Set-)?Cookie:)[ \t]*[^\r\n]+/gi,
+      (_, authorization, cookie) => `${(authorization || cookie).trimEnd()} ***`)
+    .replace(/(?<=\S)\?(?![\s"<>]|$)(?!(?:[!?'",;)\]])+(?:[\s"<>]|$))(?:[^\s"<>\\]|\\(?!"))*/g,
+      (t) => t.slice(t.replace(/[.,;:!?)'"\]]+$/, "").length))
+    .replace(/(?<![^\s"'<>([#])([^\s"'<>([#][^\s"<>#]*)(#(?:[^\s"<>\\]|\\(?!"))*)/g,
+      (m, prefix, frag) => (!prefix.includes("/") && !frag.includes("=") ? m : prefix + frag.slice(frag.replace(/[.,;:!?)'"\]]+$/, "").length))) : "";
   // the cause alone when the server gives one: leading with "answered HTTP 403" pushes it out of a narrow field
   const error = new Error(safeDetail ? tr(safeDetail) : tr(`DownStream answered HTTP ${response.status}${reason}. Try again.`));
   error.detail = safeDetail;
