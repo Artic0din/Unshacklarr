@@ -6760,9 +6760,31 @@ def test_the_series_own_profile_and_proxy_win_over_unshackle_yaml(tmp_path, monk
         return ServicesResp()
 
     monkeypatch.setattr("unshacklarr.backend.requests.request", fake_404)
+    now = [100.0]
+    monkeypatch.setattr("unshacklarr.backend.time.monotonic", lambda: now[0])
     assert sync.serve_params({"service": "MLT"}, {}, backend) == {}
+    now[0] = 140.0
     assert sync.serve_params({"service": "MLT"}, {}, backend) == {}
     assert not_found_calls == 1
+    # Cached 404 did not refresh its timestamp at t=140, so it expires at t=161.
+    now[0] = 161.0
+    assert sync.serve_params({"service": "MLT"}, {}, backend) == {}
+    assert not_found_calls == 2
+
+    # Intermediate layer toggling no-proxy or proxy does not permanently wipe inherited defaults when undone by series
+    cfg_restore_proxy = {
+        "defaults": {"--proxy": "http://default-proxy:8080"},
+        "service_defaults": {"MLT": {"options": {"--no-proxy": True}}},
+    }
+    show_restore_proxy = {"service": "MLT", "options": {"--no-proxy": False}}
+    assert sync.sign_in_params(show_restore_proxy, cfg_restore_proxy, backend) == {"proxy": "http://default-proxy:8080"}
+
+    cfg_restore_no_proxy = {
+        "defaults": {"--no-proxy": True},
+        "service_defaults": {"MLT": {"options": {"--proxy": "http://svc-proxy:8080"}}},
+    }
+    show_restore_no_proxy = {"service": "MLT", "options": {"--proxy": ""}}
+    assert sync.sign_in_params(show_restore_no_proxy, cfg_restore_no_proxy, backend) == {"no_proxy": True}
 
     backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://serve.test", "unshackle_api_key": "k" * 32})
     class EmptyConfigResp:

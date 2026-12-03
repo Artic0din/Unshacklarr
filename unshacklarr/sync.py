@@ -3700,21 +3700,41 @@ def sign_in_params(show: dict, config: dict, backend: Unshackle) -> dict:
     }
     wanted = ("profile", "proxy", "no_proxy", "remote", "server")
     service_opts = ((config.get("service_defaults") or {}).get(show["service"]) or {}).get("options") or {}
+    merged_by_name: dict[str, tuple[str, object]] = {}
+    proxy_winner: str | None = None
     for layer in (config.get("defaults") or {}, service_opts, show.get("options") or {}):
         if not isinstance(layer, dict):
             continue
+        layer_proxy = False
+        layer_no_proxy = False
         for flag, value in layer.items():
             name = by_flag.get(flag) or options.name_of(flag)
-            if name in wanted and value in (None, False, ""):
-                params.pop(name, None)
-        own = options.to_params(layer, specs)
-        for k in wanted:
-            if k in own:
-                params[k] = own[k]
-        if own.get("no_proxy"):
-            params.pop("proxy", None)
-        elif "proxy" in own:
+            if name not in wanted:
+                continue
+            merged_by_name[name] = (flag, value)
+            if name == "proxy" and value not in (None, False, ""):
+                layer_proxy = True
+            elif name == "no_proxy" and value is True:
+                layer_no_proxy = True
+        if layer_no_proxy:
+            proxy_winner = "no_proxy"
+        elif layer_proxy:
+            proxy_winner = "proxy"
+    merged_flags: dict[str, object] = {}
+    for name, (flag, value) in merged_by_name.items():
+        if value in (None, False, ""):
+            params.pop(name, None)
+        else:
+            merged_flags[flag] = value
+    own = options.to_params(merged_flags, specs)
+    for k in wanted:
+        if k in own:
+            params[k] = own[k]
+    if params.get("no_proxy") and "proxy" in params:
+        if proxy_winner == "proxy" and "proxy" in own:
             params.pop("no_proxy", None)
+        else:
+            params.pop("proxy", None)
     return params
 
 
