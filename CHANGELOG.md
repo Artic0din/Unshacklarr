@@ -157,6 +157,7 @@ Every change worth knowing, newest first. The format follows
 
 ### Fixed
 
+- Kept Settings › Services & Devices and Connections still while they load. The Services and Devices lists and Unshackle's status hold their place with grey rows under their loading line, the TMDB key's help and each subsection's address are there from the start, and on a phone a subsection's state has a row of its own, so nothing under them jumps when the answers come. (#390)
 - **A Sonarr that answers with an error is no longer called unreachable.** A refused API key, an error status such as
   403 or 500, a missing `/api/v5` or a reply that is not JSON now says Sonarr refused or failed the request: in its
   health, the connection test, Sonarr requests, the header light (Failing), Settings and the down notification. A
