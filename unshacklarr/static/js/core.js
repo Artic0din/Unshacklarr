@@ -85,16 +85,18 @@ function templates(texts) {
 const translated = new Set();  // texts already in the language: not taken for English again
 const trSeen = new Map();  // key -> its translation, or null: a series' title is tried against the patterns once
 function tr(text, depth = 0) {
-  const key = text.replace(/\s+/g, " ").trim();
+  const trimmed = text.trim(), key = trimmed.replace(/\s+/g, " ");
   if (!T || !key) return text;
   let out = T[key] === undefined ? undefined : plural(T[key], NaN);
-  if (out === undefined && depth === 0 && trSeen.has(key)) out = trSeen.get(key) ?? undefined;
-  else if (out === undefined && depth === 0) {
-    out = trFind(key, depth);
-    if (trSeen.size > 5000) trSeen.clear();  // "3 min ago" changes all day: bounded
-    trSeen.set(key, out ?? null);
+  if (out === undefined) {
+    const matchKey = !text.includes("\n") && trimmed !== key ? trimmed : key;
+    if (depth === 0 && trSeen.has(matchKey)) out = trSeen.get(matchKey) ?? undefined;
+    else if (depth === 0) {
+      out = trFind(matchKey, depth) ?? (matchKey !== key ? trFind(key, depth) : undefined);
+      if (trSeen.size > 5000) trSeen.clear();  // "3 min ago" changes all day: bounded
+      trSeen.set(matchKey, out ?? null);
+    } else out = trFind(matchKey, depth) ?? (matchKey !== key ? trFind(key, depth) : undefined);
   }
-  else if (out === undefined) out = trFind(key, depth);
   return out === undefined ? text : text.match(/^\s*/)[0] + out + text.match(/\s*$/)[0];
 }
 // A short template naming an item ("Test {0}"), translated whole, then filled: matched after the fact, a template this

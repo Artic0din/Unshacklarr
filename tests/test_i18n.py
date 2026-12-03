@@ -574,3 +574,22 @@ def test_every_language_tells_an_inbox_row_in_its_own_words(lang):
     assert [word for word in english if word in kept["line"] + job["line"] + kept["title"] + job["title"]] == []
     assert kept["line"].count("\n") == 1 and SILO in kept["line"] and "WEBDL-720p" in kept["line"]
     assert "HULU" in job["line"] and "3" in job["line"] and "6" in job["line"]
+    single_unavail, paused = inbox_rows(lang, [
+        JOB[0],
+        {"at": AT, "level": "warning", "title": "Job paused: the proxy failed (502)"},
+    ])
+    assert "parts" not in single_unavail["line"] and "HULU" in single_unavail["line"] and "3" in single_unavail["line"]
+    assert "Job paused" not in paused["line"] and "{" not in paused["line"]
+
+
+def test_inbox_translation_keeps_cjk_link_boundaries_and_double_spaces_in_paths():
+    redirect = {"at": AT, "level": "error", "title": "Unshackle is unreachable",
+                "message": "https://unshackle.lan:8888 redirects to https://sso.lan/login, which is not unshackle serve's: "
+                           "check its address in Settings › Connections › Unshackle"}
+    zh_row = inbox_rows("zh-CN", [redirect])[0]
+    assert zh_row["links"] == ["https://unshackle.lan:8888", "https://sso.lan/login"]
+    spaced = "/volume1/media/downloads/" + "Silo.S01E03.2160p.WEB-DL.DDP5.1.Atmos.H.265/" * 7 + "Silo  Special.mkv"
+    kept_spaced = {"at": AT, "level": "warning", "title": "Kept the existing file: Silo S01E03",
+                   "message": f"The new download is in {spaced}; delete it or import it by hand."}
+    de_row = inbox_rows("de", [kept_spaced])[0]
+    assert spaced in de_row["line"] and "Der neue Download liegt in " in de_row["line"]

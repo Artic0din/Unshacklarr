@@ -18,7 +18,7 @@ async function refreshInbox() {
 }
 /* Text with its https links clickable; nothing of it ever read as HTML. */
 function linkified(text) {
-  return String(text || "").split(/(https:\/\/[^\s<>"]+[^\s<>".,;:!?)])/).map((part, i) =>
+  return String(text || "").split(/(https:\/\/[^\s<>"\u0080-\uffff]+[^\s<>".,;:!?)\u0080-\uffff])/).map((part, i) =>
     i % 2 ? el("a", { href: part, target: "_blank", rel: "noopener", textContent: part }) : part);
 }
 const copyCode = async (code) => { try { await navigator.clipboard.writeText(code); toast("Code copied"); } catch { /* on screen anyway */ } };
@@ -56,18 +56,26 @@ function inboxRow(g, n, cap = INBOX_EP_LIMIT) {  // the menu caps a job's episod
   const when = new Date(i.at);
   // two lines: the series and its episodes; then what happened, in its colour, and the message
   // in its title's words ("Kept the existing file: {0}"): the languages translate the title, not its first words alone
-  const what = g.kind && tr(`${g.kind}: {0}`).replace(/\s*[:：]?\s*\{0\}$/, "");
+  const kindTpl = g.kind ? `${g.kind}: {0}` : "";
+  const kindTr = kindTpl && tr(kindTpl);
+  let titleName = g.name, what = kindTr && kindTr.replace(/\s*[:：]?\s*\{0\}$/, "");
+  if (!g.ep && !g.series && kindTpl && kindTr === kindTpl && i.title) {
+    const full = tr(i.title), split = full !== i.title && /^([^:：]+)[:：]\s*(.+)$/.exec(full);
+    if (split) { what = split[1].trim(); titleName = split[2]; }
+  }
   const kind = what ? [el("span", { className: "inbox-kind", textContent: g.batch && g.items.length > 1 ? trWith("{0} · job", what) : what })] : [];
-  // a job's episodes aired on different days: its line keeps where, not when
-  const unaired = g.items.length > 1 && /^Aired \S+, still not on (\S+)(.*)\.$/.exec(i.message || "");
-  const message = unaired ? [trWith("still not on {0}{1}.", unaired[1], tr(unaired[2]))]
+  // a job's episodes aired on different days: its line keeps where, not when; a single row translates parts into its own slot
+  const unaired = /^Aired (\S+), still not on (\S+)(.*)\.$/.exec(i.message || "");
+  const message = unaired ? [g.items.length > 1
+    ? trWith("still not on {0}{1}.", unaired[2], tr(unaired[3]))
+    : trWith("Aired {0}, still not on {1}{2}.", unaired[1], unaired[2], tr(unaired[3]))]
     : i.message ? linkified(trLines(i.message)) : [];  // translated before its links are cut out: a line is one text
   const episodes = g.eps.slice().sort();
   const chips = episodes.slice(0, cap).map((e) => el("span", { textContent: e }));
   const extra = episodes.slice(cap);
   if (extra.length) chips.push(el("span", { textContent: `+${extra.length}`, title: extra.join(", ") }));
   const body = el("span", { className: "inbox-main" },
-    el("span", { className: "inbox-l1" }, el("b", { textContent: g.name }),
+    el("span", { className: "inbox-l1" }, el("b", { textContent: titleName }),
       ...(chips.length ? [el("span", { className: "inbox-eps" }, ...chips)] : [])),
     ...(kind.length || message.length ? [el("p", {}, ...kind, ...(kind.length && message.length ? [" · "] : []), ...message)] : []));
   const time = el("time", { dateTime: i.at, title: when.toLocaleString(LOCALE, { dateStyle: "full", timeStyle: "short" }),
