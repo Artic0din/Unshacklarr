@@ -15,9 +15,9 @@ import responses
 import yaml
 
 from unshacklarr.backend import Unshackle, UnshackleError
-from unshacklarr.cdm import CdmError, NO_CDM, add, choose, delete, folders, read, remote_delete, remote_save, state
+from unshacklarr.cdm import CdmError, NO_CDM, add, choose, delete, folders, read, remote_delete, remote_save, remote_view, state
 from unshacklarr.cookies import CookieError, from_json, list_all, normalise, parse, save
-from unshacklarr.files import PRIVATE, no_credentials, shared_or_private, write_atomic
+from unshacklarr.files import PRIVATE, display_argument, no_credentials, shared_or_private, write_atomic
 import time
 
 
@@ -176,13 +176,52 @@ def test_public_errors_redact_sensitive_urls_and_headers():
         "Authorization: Bearer three X-Api-Key: four Cookie: session=five"
     )
     shown = no_credentials(message)
-    assert "one" not in shown and "two" not in shown and "three" not in shown and "four" not in shown and "five" not in shown
-    assert "language=en" in shown
+    assert shown == "GET https://example.invalid/path Authorization: Bearer *** X-Api-Key: *** Cookie: ***"
 
 
 def test_public_errors_redact_unshackle_secret_header():
     shown = no_credentials("X-Secret-Key: example-sensitive-value")
     assert shown == "X-Secret-Key: ***"
+
+
+@pytest.mark.parametrize(("message", "kept"), [
+    ("403 Client Error: Forbidden for url: https://cdn.example/seg.mp4?hdnea=fixture", "url: https://cdn.example/seg.mp4"),
+    ("Max retries exceeded with url: /seg.mp4?hdnea=fixture (Caused by 403)", "url: /seg.mp4 (Caused by 403)"),
+    ('{"url": "https:\\/\\/cdn.example\\/seg.mp4?hdnea=fixture"}', '"https:\\/\\/cdn.example\\/seg.mp4'),
+    ("seg.mp4?hdnea=fixture was refused", "seg.mp4 was refused"),
+    ("https://cdn.example/a.m3u8#frag-fixture is gone", "https://cdn.example/a.m3u8 is gone"),
+    ("seg.mp4#hdnea=fixture is gone", "seg.mp4 is gone"),
+    ("via http://user:fixture@proxy:8080/seg.mp4?hdnea=fixture", "via http://***@proxy:8080/seg.mp4"),
+])
+def test_public_errors_drop_any_url_query_and_token_fragment(message, kept):
+    shown = no_credentials(message)
+    assert "hdnea" not in shown and "fixture" not in shown and kept in shown
+
+
+@pytest.mark.parametrize("message", [
+    "unshackle serve did not answer (no JSON): is the address right?",
+    "RTLP lists no episodes for this series: is its URL still right?\nIt is first tried at 20:00.",
+    "Is it another programme of that title? Pick it again (or is it out yet?) for episode #3",
+])
+def test_public_errors_keep_a_question_ending_prose(message):
+    assert no_credentials(message) == message
+
+
+def test_public_url_rules_are_linear():
+    start = time.monotonic()
+    no_credentials("a/" * 50000 + " " + "c#" * 50000)
+    assert time.monotonic() - start < 1
+
+
+def test_a_displayed_argument_keeps_a_harmless_query():
+    assert display_argument("https://provider.example/show?language=en") == "https://provider.example/show?language=en"
+    assert display_argument("https://provider.example/show?token=fixture") == "***"
+
+
+def test_a_remote_cdm_address_keeps_a_harmless_query():
+    host = lambda address: remote_view({"name": "remote", "type": "widevine", "host": address})["host"]
+    assert host("https://cdm.example/api?language=en") == "https://cdm.example/api?language=en"
+    assert host("https://cdm.example/api?token=fixture") == "https://cdm.example/api?token=***"
 
 
 def test_cookie_files_are_read_saved_and_kept_in_their_folder(tmp_path):
@@ -672,7 +711,7 @@ def test_local_serve_startup_error_redacts_credentials(tmp_path, monkeypatch):
         local.start(broken_command(tmp_path))
     message = str(err.value)
     assert "super-secret" not in message and "tok123" not in message
-    assert "https://***@proxy.example/bin/python?token=***" in message
+    assert message.endswith("cannot launch https://***@proxy.example/bin/python")
     assert local.process is None
 
 
