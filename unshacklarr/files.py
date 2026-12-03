@@ -59,9 +59,9 @@ def _mask_userinfo_public(match: re.Match[str]) -> str:
         if "@" not in before_q and (":" not in before_q or before_q.startswith("[")):
             return match.group(0)
         head = after.split("?", 1)[0]
-        _, colon, port = before_q.rpartition(":")
-        is_port = bool(colon and port.isdigit() and 1 <= len(port) <= 5)
-        if is_port or ("@" in before_q and "=" in after_q) or "&" in head or "=" in head:
+        host, colon, port = before_q.rpartition(":")
+        is_host_port = bool(colon and port.isdigit() and "." in host)
+        if is_host_port or ("@" in before_q and "=" in after_q) or "&" in head or "=" in head:
             return "//***" + after[len(after.rstrip(".,;:!?)'\"]")):]
     return f"//***@{after}"
 

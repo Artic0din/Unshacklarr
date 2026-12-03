@@ -204,9 +204,9 @@ async function responseError(response) {
         const beforeQ = seg.slice(0, q), afterQ = seg.slice(q + 1);
         if (!beforeQ.includes("@") && (!beforeQ.includes(":") || beforeQ.startsWith("["))) return m;
         const head = after.split("?", 1)[0];
-        const colon = beforeQ.lastIndexOf(":"), port = colon >= 0 ? beforeQ.slice(colon + 1) : "";
-        const isPort = /^\d{1,5}$/.test(port);
-        if (isPort || (beforeQ.includes("@") && afterQ.includes("=")) || head.includes("&") || head.includes("=")) {
+        const colon = beforeQ.lastIndexOf(":"), host = colon >= 0 ? beforeQ.slice(0, colon) : "", port = colon >= 0 ? beforeQ.slice(colon + 1) : "";
+        const isHostPort = host.includes(".") && /^\d+$/.test(port);
+        if (isHostPort || (beforeQ.includes("@") && afterQ.includes("=")) || head.includes("&") || head.includes("=")) {
           return "//***" + trailOf(after);
         }
       }
