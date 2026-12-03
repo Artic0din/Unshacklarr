@@ -5078,10 +5078,12 @@ TENS_WORDS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
 PART_WORDS = {**{numeral: str(n) for n, numeral in enumerate(
     "i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx".split(), 1)},
     **{word: str(n) for n, word in enumerate(NUMBER_WORDS, 1)},
-    **{word: str(n) for word, n in TENS_WORDS.items()},
-    **{f"{tw} {ow}": str(tv + ov) for tw, tv in TENS_WORDS.items() for ov, ow in enumerate(NUMBER_WORDS[:9], 1)}}
+    **{word: str(n) for word, n in TENS_WORDS.items()}}
+COMPOUND_PART = re.compile(
+    rf"\b(?:part|pt)(?:\.?\s+|[\s:.-]+)({'|'.join(TENS_WORDS)})[ \t-]+({'|'.join(NUMBER_WORDS[:9])})\b")
 PART_NUMBER = re.compile(
     rf"\b(?:part|pt) (\d+|{'|'.join(sorted(PART_WORDS, key=len, reverse=True))})\b")
+PART_AT_END = re.compile(r"\bpart \d+$")
 
 
 def plain_title(text: str) -> str:
@@ -5089,6 +5091,7 @@ def plain_title(text: str) -> str:
     (one or two digits: "Special (2023)" is a year, left as it is), and so "Pt II", "Part II", or "Part Two" too (not "Malcolm X")."""
     text = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
     text = re.sub(r"\(\s*(\d{1,2})\s*\)\s*$", r" part \1", re.sub(r"\(\s*\d+\s*/\s*\d+\s*\)", "", text).rstrip())
+    text = COMPOUND_PART.sub(lambda m: f"part {TENS_WORDS[m[1]] + NUMBER_WORDS.index(m[2]) + 1}", text)
     text = re.sub(r"[^a-z0-9]+", " ", text).strip()
     return PART_NUMBER.sub(lambda m: f"part {PART_WORDS.get(m[1], m[1])}", text)
 
@@ -5185,7 +5188,8 @@ def same_title(a: str, b: str) -> bool:
         return False
     numbers = [last_number(a), last_number(b)]
     if (None not in numbers and numbers[0] != numbers[1]
-            and numbers[0] not in part_numbers(b) and numbers[1] not in part_numbers(a)):
+            and not (len(part_numbers(a)) != len(part_numbers(b))
+                     and PART_AT_END.search(a) and PART_AT_END.search(b))):
         # "the ambush part 1" is never "the ambush part 2", nor "rape on trial episode 1" "… episode 2" (0.96
         # alike: each fitted both Sonarr episodes, so neither was matched), however close the rest (by mj23au)
         return False

@@ -7416,8 +7416,19 @@ def test_roman_part_numbers_find_their_own_episode():
     from unshacklarr.web import same_title
     assert not same_title(plain_title("The Ambush Part 1 / The Escape Part 2"), plain_title("The Ambush Part 2 / The Escape Part 1"))
     assert plain_title("Show Part Twenty One") == "show part 21"
+    assert plain_title("Show Part Twenty-One") == "show part 21"
+    assert plain_title("Part Twenty: One Day") == "part 20 one day"
     assert not same_title(plain_title("Show Part Twenty One"), plain_title("Show Part Twenty Two"))
     assert same_title(plain_title("Show Part Twenty One"), plain_title("Show Part 21"))
+    # Punctuation between tens and ones stays separate; shared part numbers never override conflicting trailing numbers
+    punct_sonarr = [
+        {"id": 15, "seasonNumber": 1, "episodeNumber": 20, "title": "Part 20: One Day", "airDate": "2026-04-01"},
+        {"id": 16, "seasonNumber": 1, "episodeNumber": 21, "title": "Part 21: Day", "airDate": "2026-04-08"},
+    ]
+    assert {k: m["episodeId"] for k, m in match_by_title([{"season": 1, "number": 20, "name": "Part Twenty: One Day"}], punct_sonarr, []).items()} == {"S01E20": 15}
+    courtroom_sonarr = [{"id": 17, "seasonNumber": 1, "episodeNumber": 2, "title": "Courtroom Part 2: Day 2", "airDate": "2026-04-01"}]
+    assert not same_title(plain_title("Courtroom Part 2: Day 1"), plain_title("Courtroom Part 2: Day 2"))
+    assert match_by_title([{"season": 1, "number": 1, "name": "Courtroom Part 2: Day 1"}], courtroom_sonarr, []) == {}
 
 
 def test_the_library_folders_are_browsed_and_checked(tmp_path, monkeypatch):
