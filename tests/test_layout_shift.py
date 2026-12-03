@@ -1,0 +1,88 @@
+"""Settings holds its place while it loads: what is under a list, a status or a hint stays put when they come in."""
+import re
+from pathlib import Path
+
+import pytest
+
+from css_assets import load_css
+from test_ui_misc import JS, node
+
+PAGE = (Path(__file__).parents[1] / "unshacklarr" / "static" / "index.html").read_text()
+CSS = re.sub(r"/\*.*?\*/", "", load_css(), flags=re.S)
+LOADING = r'<div class="loading" role="status"><span class="spinner" aria-hidden="true"></span>([^<]+)</div>'
+
+
+def selectors(group):
+    """Each selector of a list, an :is() spelled out: `:is(#a, #b) > p` names `#a > p` and `#b > p`."""
+    out = []
+    for part in re.split(r",(?![^()]*\))", group):
+        m = re.fullmatch(r"\s*(.*?):is\(([^()]*)\)(.*?)\s*", part)
+        out += [f"{m[1]}{name.strip()}{m[3]}" for name in m[2].split(",")] if m else [part.strip()]
+    return out
+
+
+def rules(selector, css=CSS):
+    """The declarations of every rule naming `selector`, in the order the browser applies them."""
+    return [body for group, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css) if selector in selectors(group)]
+
+
+def phone_rules(selector):
+    return [body for inner in re.findall(r"@media \(max-width: 700px\) \{((?:[^{}]|\{[^{}]*\})*)\}", CSS)
+            for body in rules(selector, inner)]
+
+
+@pytest.mark.parametrize("region, script, loader", [
+    ("sv-list", "services.js", "async function loadServices("),
+    ("u-status", "settings-services.js", "async function loadUnshackleStatus("),
+    ("cdm-list", None, None),
+])
+def test_a_loading_region_says_so_from_the_first_paint(region, script, loader):
+    """Empty until its data came, then a line, then the list: everything under it moved twice."""
+    found = re.search(rf'id="{region}"[^>]*>{LOADING}', PAGE)
+    assert found, f"#{region} starts empty"
+    if script:  # the script's own loading line is the same one: its first draw moves nothing
+        source = (JS / script).read_text()
+        body = source[source.index(loader):]
+        assert f'loading("{found[1]}")' in body[:body.index("\n}\n")]
+
+
+@pytest.mark.parametrize("region, least", [
+    ("#sv-list", 37.5),   # it starts about 300px down a 900px window: what is under it stays out of sight until the list comes
+    ("#cdm-list", 37.5),  # the same room for the devices, under the services
+    ("#u-status", 15),    # Unshackle's queue, maintenance and tools: about 300px wide open
+])
+def test_a_loading_region_keeps_grey_rows_as_tall_as_what_comes(region, least):
+    assert any("flex-wrap: wrap" in body for body in rules(f"{region} > .loading"))  # the rows under the status, not beside it
+    rows = rules(f"{region} > .loading::after")
+    assert any('content: ""' in body for body in rows) and any("var(--well)" in body for body in rows)  # the wall's skeleton grey
+    heights = [float(h) for body in rows for h in re.findall(r"(?<![\w-])height: ([\d.]+)rem", body)]
+    assert heights and heights[-1] >= least
+
+
+def test_the_loading_rows_pulse_like_the_walls_and_stand_still_for_reduced_motion():
+    assert any("animation: skel " in body for body in rules("#sv-list > .loading::after"))
+    still = re.findall(r"@media \(prefers-reduced-motion: reduce\) \{ ([^{]+)\{[^}]*animation: none", CSS)
+    assert any({"::after", "#sv-list > .loading::after"} & set(selectors(group)) for group in still)
+
+
+def test_the_tmdb_key_help_is_on_the_page_before_the_settings_come():
+    """Static help, drawn only with the settings: it grew from nothing and pushed the cards under it down."""
+    drawn = node(r"""
+const hints = [];
+const ctx = sandbox({ setInterval: () => 0, setTimeout: () => 0, tmdbHint: () => ["the hint"],
+  $: (sel) => (sel === "#tmdb-hint" ? { replaceChildren: (...kids) => hints.push(kids) } : any) });
+vm.runInContext(read(process.argv[1]), ctx);
+console.log(JSON.stringify(hints));
+""", str(JS / "settings-options.js"))
+    assert drawn == [["the hint"]]
+
+
+def test_a_subsections_address_line_is_held_before_it_is_filled():
+    """Sonarr's and Unshackle's addresses, the cookies and CDM folders: written once the settings come."""
+    assert re.findall(r'<div class="sx-id"><h3>[^<]+</h3><p id="([\w-]+)"></p>', PAGE) == ["sx-where", "ux-where", "sv-folder", "cdm-folder"]
+    assert any("min-height: 1lh" in body for body in rules(".sx-id p"))
+
+
+def test_on_a_phone_a_subsections_state_has_a_row_of_its_own():
+    """Beside the title while it said Checking…, under it once its longer answer came: it moved, and the cards under it."""
+    assert any("flex-basis: 100%" in body for body in phone_rules(".sx-subhead .sx-state"))
