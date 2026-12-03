@@ -7696,7 +7696,8 @@ async def runs(request):
         if not sonarr_sync.EpisodeRun.active and not sonarr_sync.waiting:
             return web.json_response([])
         return web.json_response(await asyncio.to_thread(live_run_cards))
-    cards = await asyncio.to_thread(run_cards) if sonarr_sync.RUNS_DIR.exists() else []
+    cards = (await asyncio.to_thread(run_cards)
+             if sonarr_sync.RUNS_DIR.exists() or sonarr_sync.waiting or sonarr_sync.EpisodeRun.active else [])
     if request.query.get("live"):
         cards = [c for c in cards if c.get("outcome") == "running"]
     return web.json_response(cards)
@@ -8196,8 +8197,9 @@ async def v1_start_download(request):
 
 async def v1_stop(request):
     """Stop a download: one running is cancelled, one still queued leaves the queue."""
-    if re.fullmatch(r"waiting-(?:[0-9a-f]+-)?\d+", run_id := request.match_info["run_id"]):  # a queued card (queued_id)
-        card = await asyncio.to_thread(sonarr_sync.take_out, run_id)
+    if m := re.fullmatch(r"waiting-(?:([0-9a-f]+)-)?(\d+)", run_id := request.match_info["run_id"]):  # a queued card (queued_id)
+        card_id = f"waiting-{m.group(1)}-{int(m.group(2))}" if m.group(1) else f"waiting-{int(m.group(2))}"
+        card = await asyncio.to_thread(sonarr_sync.take_out, card_id)
         if card is None:
             raise web.HTTPConflict(text="This download has already started")
         await asyncio.to_thread(sonarr_sync.cancel_queued, card)

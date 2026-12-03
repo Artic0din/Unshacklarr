@@ -9173,9 +9173,10 @@ def test_episode_42_queued_in_two_sonarrs_has_a_card_in_each_cancelled_on_its_ow
     assert len(set(ids)) == 2 and "waiting-42" in ids  # the main Sonarr's keeps the id it always had
     other, = set(ids) - {"waiting-42"}
     assert re.fullmatch(r"[A-Za-z0-9._~-]+", other)  # in a URL as it is
+    assert {c["id"] for c in json.loads(asyncio.run(web.runs(SimpleNamespace(query={}))).body)} == {"waiting-42", other}
     assert json.loads(asyncio.run(web.v1_status(None)).body)["downloads"]["queued"] == 2
 
-    assert asyncio.run(web.v1_stop(SimpleNamespace(match_info={"run_id": "waiting-42"}))).status == 200
+    assert asyncio.run(web.v1_stop(SimpleNamespace(match_info={"run_id": "waiting-0042"}))).status == 200
     assert (state(""), state("sonarr-4k")) == ("cancelled", "waiting")
     assert [d["id"] for d in queued_downloads(web)] == [other]
 

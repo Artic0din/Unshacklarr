@@ -989,9 +989,16 @@ def add_to_job(batch: str, ep: dict, show: dict, replace: bool = False, first: b
     """An episode into a running job's queue (queued again, retried): in its place if it was cancelled
     before its turn, else at the end, one download at a time; first: next, before the episodes still to come (a retry). False when the job took its last episode, or
     replaces files and this one doesn't (or the other way round): then it starts on its own."""
+    sonarr = (instance() or {}).get("name", "")
     with jobs_lock:
-        job = running_jobs.get(batch)
-        if not job or job["closed"] or bool(job.get("replace")) != replace or job.get("extra") is not None:
+        candidates = [
+            j for j in batch_jobs.get(batch, [])
+            if not j["closed"] and bool(j.get("replace")) == replace and j.get("extra") is None
+            and (j.get("sonarr") or "") == sonarr
+        ]
+        job = candidates[-1] if candidates else running_jobs.get(batch)
+        if (not job or job["closed"] or bool(job.get("replace")) != replace or job.get("extra") is not None
+                or (job.get("sonarr") or "") != sonarr):
             return False
         card = {**queued_card(ep, show, "manual", batch, replace, audio=job.get("audio") or ""), "paused": batch in paused_jobs}
         if (batch, card["id"]) in unqueued:

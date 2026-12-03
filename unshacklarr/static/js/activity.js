@@ -1168,6 +1168,7 @@ function runActs(c) {
     setupButton(c),
     signIn,
     live && c.job_id ? el("button", { className: "btn small danger", textContent: "Stop", dataset: { fk: "stop" }, onclick: (e) => stopRun(c, e.target) }) : "",
+    live && c.waiting && c.episodeId ? el("button", { className: "btn small danger", textContent: "Cancel", dataset: { fk: `cancel:${c.id}` }, onclick: () => unqueue(c) }) : "",
     !live && (c.outcome === "kept" || c.outcome === "import") ? el("button", { className: `btn small${c.outcome === "import" ? " primary" : ""}`, textContent: c.outcome === "kept" ? "Import anyway" : "Import", dataset: { fk: "import" }, onclick: (e) => importKept(c, e.target) }) : "",
     !live && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? el("button", { className: `btn small${signIn ? "" : " primary"}`, textContent: "Retry", dataset: { fk: "retry" }, onclick: (e) => retryRun(c, e.target) }) : "",
     !live && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? el("button", { className: "btn small", textContent: "Retry with…", dataset: { fk: "retry-with" },

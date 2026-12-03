@@ -1024,3 +1024,31 @@ def test_a_card_queued_again_from_activity_is_the_one_its_sonarr_queues_and_canc
         assert parse_qs(removed.query) == ({"sonarr": [sonarr]} if sonarr else {})
         ids.add(server)
     assert len(ids) == 3 and "waiting-42" in ids
+
+
+def test_a_standalone_queued_card_offers_cancel_for_its_sonarr():
+    result = node(r"""
+const fs = require("fs"), vm = require("vm");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const grab = (name) => src.match(new RegExp(`(?:async )?function ${name}\\b[\\s\\S]*?\\n}\\n`))[0];
+const posts = [];
+const card = { id: "waiting-736f6e6172722d346b-42", episodeId: 42, instance: "sonarr-4k", sxxeyy: "S01E02",
+  outcome: "running", waiting: true, paused: true };
+const ctx = {
+  runCards: [card], renderConsole() {}, toast() {}, openActivity() {},
+  el: (tag, props = {}, ...children) => ({ tag, ...props, children }),
+  isLive: (c) => c.outcome === "running",
+  setupButton: () => "",
+  signInAction: () => "",
+  api: async (path) => { posts.push(path); return {}; },
+};
+vm.createContext(ctx);
+vm.runInContext(["cancelLocally", "unqueue", "runActs"].map(grab).join("\n"), ctx);
+(async () => {
+  const acts = ctx.runActs(card);
+  const cancel = acts.find((a) => a.textContent === "Cancel");
+  await cancel.onclick();
+  console.log(JSON.stringify({ labels: acts.map((a) => a.textContent), posts }));
+})();
+""", str(JS / "activity.js"))
+    assert result == {"labels": ["Cancel"], "posts": ["/api/queue/42/remove?sonarr=sonarr-4k"]}

@@ -6007,14 +6007,16 @@ def test_a_job_takes_in_only_episodes_with_its_own_replace_choice(tmp_path, monk
 
 def test_an_episode_queued_again_in_one_sonarrs_job_leaves_the_same_id_of_another_sonarr_queued(tmp_path, monkeypatch):
     # Episode 42 of sonarr-4k waits in its job; the main Sonarr's episode 42 queued again in its own: both wait, each
-    # with its card
+    # with its card, and add_to_job refuses a worker owned by another Sonarr instance
     sync = load(tmp_path, monkeypatch)
     ep = {"id": 42, "seasonNumber": 1, "episodeNumber": 2, "series": {"title": "Show", "tvdbId": 111}}
-    for batch in ("J", "K"):
-        monkeypatch.setitem(sync.running_jobs, batch, {"episodes": [], "stubs": {}, "closed": False})
+    monkeypatch.setitem(sync.running_jobs, "J", {"episodes": [], "stubs": {}, "closed": False, "sonarr": ""})
+    monkeypatch.setitem(sync.running_jobs, "K", {"episodes": [], "stubs": {}, "closed": False, "sonarr": "sonarr-4k"})
     with sync.on_instance({"name": "sonarr-4k"}):
-        assert sync.add_to_job("K", ep, {"service": "RTLP"})
-    assert sync.add_to_job("J", ep, {"service": "RTLP"})
+        assert sync.add_to_job("J", ep, {"service": "RTLP"}) is False
+        assert sync.add_to_job("K", ep, {"service": "RTLP"}) is True
+    assert sync.add_to_job("K", ep, {"service": "RTLP"}) is False
+    assert sync.add_to_job("J", ep, {"service": "RTLP"}) is True
     cards = sorted((c["batch"], c.get("instance", ""), c["id"]) for c in sync.waiting.values())
     assert [c[:2] for c in cards] == [("J", ""), ("K", "sonarr-4k")] and cards[0][2] != cards[1][2]
 
