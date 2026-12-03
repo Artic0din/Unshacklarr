@@ -1128,6 +1128,7 @@ const box = {
   toast() {},
   renderSonarrState() {},
   renderUnshackleState() {},
+  paintLights() {},
   paintServers() {},
   paintSonarrs() {},
   api: async () => ({ running: 0, queued: 0, authentication: [], authentication_setups: [setup] }),
@@ -1518,6 +1519,35 @@ const promptState = (input) => {
     console.log(JSON.stringify({ hulu: hulu.map((button) => button.textContent), open, opened,
       noFolder: buttons("sv-HULU").map((button) => button.textContent) }));
   }
+  if (scenario.race) {  // a step names a request to send, or answers an earlier one by its index (null: it failed)
+    const send = { busy: () => box.refreshBusy(), status: () => box.refreshHealth(),
+      start: () => box.startServiceAuthentication("PAIRED", ""), cancel: () => box.cancelServiceAuthentication("PAIRED", "") };
+    const answer = {
+      busy: (setups) => ({ running: 0, queued: 0, authentication: [], authentication_setups: setups }),
+      status: (setups) => ({ authentication: { PAIRED: { service: "PAIRED", state: "needs_user_action" } }, authentication_methods: { PAIRED: ["pairing"] },
+        authentication_setups: setups, unshackle: { ok: false }, sonarr: {}, servers: [], sonarrs: [] }),
+      start: (setup) => setup,
+      cancel: (setup) => setup,
+    };
+    const requests = [], labels = [];
+    box.S.authenticationSetups = scenario.shown;
+    box.renderServices();
+    for (const step of scenario.race) {
+      if (typeof step === "string") {
+        const request = { kind: step };
+        box.api = () => new Promise((resolve, reject) => Object.assign(request, { resolve, reject }));
+        request.done = send[step]();
+        requests.push(request);
+        continue;
+      }
+      const [index, value] = step, request = requests[index];
+      if (value === null) request.reject(new Error("Unshackle did not answer"));
+      else request.resolve(answer[request.kind](value));
+      await request.done;
+      labels.push(find(nodes["#sv-list"], (node) => node.className === "sv-label").textContent);
+    }
+    console.log(JSON.stringify(labels));
+  }
 })().catch((error) => { console.error(error); process.exit(1); });
 """
 
@@ -1617,6 +1647,54 @@ def test_cancelled_authentication_is_rendered_until_the_next_refresh():
         "cancelled": "Sign-in cancelled",
         "refreshed": "Sign-in needed",
     }
+
+
+STARTED = {"service": "PAIRED", "backend": "", "state": "authenticating"}
+WAITING = {"service": "PAIRED", "backend": "", "state": "waiting", "method": "pairing", "prompt": "Approval response"}
+SIGNED_IN = {"service": "PAIRED", "backend": "", "state": "authenticated", "method": "pairing"}
+CANCELLED = {"service": "PAIRED", "backend": "", "state": "cancelled", "method": "pairing"}
+ERRORED = {"service": "PAIRED", "backend": "", "state": "error", "failure": "network"}
+
+
+def sign_in_race(shown, *steps):
+    """The sign-in row's label after each answer, with requests sent and answered in the order of `steps`."""
+    return run_authentication_ui({"race": steps, "shown": shown})
+
+
+def test_a_status_answer_asked_before_sign_in_does_not_bring_the_button_back():
+    assert sign_in_race([], "status", "start", [1, STARTED], [0, []]) == ["Signing in", "Signing in"]
+
+
+@pytest.mark.parametrize("poll", ["busy", "status"])
+@pytest.mark.parametrize("action, shown, answer, label", [
+    ("start", [], STARTED, "Signing in"),
+    ("cancel", [WAITING], CANCELLED, "Sign-in cancelled"),
+])
+def test_a_poll_asked_while_a_sign_in_action_is_on_its_way_does_not_undo_its_answer(poll, action, shown, answer, label):
+    assert sign_in_race(shown, action, poll, [0, answer], [1, shown]) == [label, label]
+
+
+@pytest.mark.parametrize("steps, labels", [
+    (["start", "busy", [1, [SIGNED_IN]], [0, STARTED]], ["Signed in with pairing", "Signed in with pairing"]),
+    (["start", "busy", [1, [SIGNED_IN]], "busy", [2, []], [0, STARTED]], ["Signed in with pairing", "Sign-in needed", "Sign-in needed"]),
+])
+def test_a_late_sign_in_answer_does_not_show_a_finished_attempt_running(steps, labels):
+    assert sign_in_race([], *steps) == labels
+
+
+@pytest.mark.parametrize("older, newer", [("status", "busy"), ("busy", "status"), ("busy", "busy")])
+def test_of_two_polls_answered_in_reverse_the_later_asked_one_decides(older, newer):
+    assert sign_in_race([], older, newer, [1, [WAITING]], [0, []]) == ["Waiting for pairing approval"] * 2
+
+
+def test_a_late_sign_in_answer_does_not_undo_a_newer_cancel():
+    assert sign_in_race([WAITING], "start", "cancel", [1, CANCELLED], [0, STARTED]) == ["Sign-in cancelled"] * 2
+
+
+def test_a_retry_shows_its_attempt_after_a_failed_one():
+    assert sign_in_race([], "start", [0, None], "start", [1, STARTED]) == ["Sign-in needed", "Signing in"]
+    # a poll asked after the click still showed the earlier attempt's error: the next one shows the new attempt
+    assert sign_in_race([ERRORED], "start", "busy", [1, [ERRORED]], [0, STARTED], "busy", [2, [WAITING]])[-1] == "Waiting for pairing approval"
 
 
 def test_service_identity_keeps_sign_in_methods_and_marks_a_primary_action_only_where_something_is_wrong():
