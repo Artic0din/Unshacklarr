@@ -6699,12 +6699,25 @@ def test_the_series_own_profile_and_proxy_win_over_unshackle_yaml(tmp_path, monk
     monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: {})
     assert sync.serve_params({"service": "MLT", "options": {"--no-proxy": True}}, {"defaults": {"--proxy": "http://every:3128"}}) == {"no_proxy": True}
     assert sync.serve_params({"service": "MLT", "options": {"--proxy": "http://series:3128"}}, {"defaults": {"--no-proxy": True}}) == {"proxy": "http://series:3128"}
+    # Blank or False series overrides clear inherited defaults instead of keeping them
+    assert sync.serve_params(
+        {"service": "MLT", "options": {"--profile": "", "--proxy": "", "--remote": False}},
+        {"defaults": {"--profile": "every", "--proxy": "http://every:3128", "--remote": True}},
+    ) == {}
 
-    # Malformed YAML proxy URL does not abort lookup parameter building
-    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: {"proxy": "http://[invalid"})
-    assert sync.serve_params({"service": "MLT"}, {}) == {"proxy": "http://[invalid"}
+    # Malformed YAML proxy URL is dropped instead of being forwarded to break lookups
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: {"profile": "yaml", "proxy": "http://[invalid"})
+    assert sync.serve_params({"service": "MLT"}, {}) == {"profile": "yaml"}
 
-    # A timeout confined to /api/config must not poison /api/services, and {} from /api/config must not KeyError
+    # HTTP 429 Retry-After from /api/config propagates instead of silently running without YAML defaults
+    rate_limited = sync.UnshackleError("busy")
+    rate_limited.retry_after = 30
+    monkeypatch.setattr(sync.UNSHACKLE, "dl_config", lambda: (_ for _ in ()).throw(rate_limited))
+    with pytest.raises(sync.UnshackleError) as exc_info:
+        sync.serve_params({"service": "MLT"}, {})
+    assert exc_info.value.retry_after == 30
+
+    # A timeout confined to /api/config must not poison /api/services, 404 is cached briefly, and {} must not KeyError
     backend = sync.Unshackle(tmp_path)
     backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://serve.test", "unshackle_api_key": "k" * 32})
     calls = []
@@ -6723,6 +6736,33 @@ def test_the_series_own_profile_and_proxy_win_over_unshackle_yaml(tmp_path, monk
     monkeypatch.setattr("unshacklarr.backend.requests.request", fake_request)
     assert sync.serve_params({"service": "MLT"}, {}, backend) == {}
     assert any(u.endswith("/api/services") for u in calls)
+
+    backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://serve.test", "unshackle_api_key": "k" * 32})
+    not_found_calls = 0
+
+    def fake_404(method, url, **kwargs):
+        nonlocal not_found_calls
+        if url.endswith("/api/config"):
+            not_found_calls += 1
+            class NotFound:
+                is_redirect = False
+                status_code = 404
+                ok = False
+                text = "Not Found"
+                headers = {}
+                def json(self): return {"error": "Not Found"}
+            return NotFound()
+        class ServicesResp:
+            is_redirect = False
+            status_code = 200
+            ok = True
+            def json(self): return {"services": [{"tag": "MLT", "options": []}]}
+        return ServicesResp()
+
+    monkeypatch.setattr("unshacklarr.backend.requests.request", fake_404)
+    assert sync.serve_params({"service": "MLT"}, {}, backend) == {}
+    assert sync.serve_params({"service": "MLT"}, {}, backend) == {}
+    assert not_found_calls == 1
 
     backend.configure({"unshackle_mode": "remote", "unshackle_url": "http://serve.test", "unshackle_api_key": "k" * 32})
     class EmptyConfigResp:

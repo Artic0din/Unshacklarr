@@ -585,7 +585,12 @@ class Unshackle:
         """Its unshackle.yaml (secrets redacted), kept 10 minutes."""
         fetched, config = self._config
         if not fetched or time.monotonic() - fetched > 600:
-            payload = self.cached_get("/api/config")
+            try:
+                payload = self.cached_get("/api/config")
+            except UnshackleError as e:
+                if getattr(e, "status", None) == 404:
+                    self._down["/api/config"] = (time.monotonic(), e)
+                raise
             config = payload.get("config") or {} if isinstance(payload, dict) else {}
             self._config = (time.monotonic(), config)
         return config

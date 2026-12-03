@@ -3667,11 +3667,11 @@ def title_key(text: str) -> str:
     return re.sub(r"^the ", "", t)
 
 
-def _is_redacted_proxy(value) -> bool:
+def _drop_yaml_proxy(value) -> bool:
     try:
         return urlparse(str(value)).username == "***"
     except ValueError:
-        return False
+        return True
 
 
 def sign_in_params(show: dict, config: dict, backend: Unshackle) -> dict:
@@ -3679,25 +3679,36 @@ def sign_in_params(show: dict, config: dict, backend: Unshackle) -> dict:
     unshackle.yaml's dl: (serve does not apply it). Its remote and server are not taken: only the series relays a lookup."""
     try:
         dl_config = backend.dl_config() or {}
-    except (UnshackleError, requests.RequestException, ValueError, KeyError):
+    except UnshackleError as e:
+        if getattr(e, "retry_after", None):
+            raise
+        dl_config = {}
+    except (requests.RequestException, ValueError, KeyError):
         dl_config = {}
     defaults = options.from_dl_config(dl_config, show["service"])
     params = {k: v for k, v in defaults.items() if k in ("profile", "proxy", "no_proxy")}
-    if "proxy" in params and _is_redacted_proxy(params["proxy"]):
+    if "proxy" in params and _drop_yaml_proxy(params["proxy"]):
         params.pop("proxy", None)
     svc_cfg = dl_config.get(show["service"])
     if isinstance(svc_cfg, dict) and params.get("no_proxy") and svc_cfg.get("proxy") and not svc_cfg.get("no_proxy"):
         params.pop("no_proxy", None)
     if params.get("no_proxy"):
         params.pop("proxy", None)
+    specs = options.dl_specs()
+    by_flag = {s["flag"]: s.get("name") or options.name_of(s["flag"]) for s in specs} | {
+        s["short"]: s.get("name") or options.name_of(s["flag"]) for s in specs if s.get("short")
+    }
+    wanted = ("profile", "proxy", "no_proxy", "remote", "server")
     service_opts = ((config.get("service_defaults") or {}).get(show["service"]) or {}).get("options") or {}
     for layer in (config.get("defaults") or {}, service_opts, show.get("options") or {}):
         if not isinstance(layer, dict):
             continue
-        if layer.get("--no-proxy") is False:
-            params.pop("no_proxy", None)
-        own = options.to_params(layer, options.dl_specs())
-        for k in ("profile", "proxy", "no_proxy", "remote", "server"):
+        for flag, value in layer.items():
+            name = by_flag.get(flag) or options.name_of(flag)
+            if name in wanted and value in (None, False, ""):
+                params.pop(name, None)
+        own = options.to_params(layer, specs)
+        for k in wanted:
             if k in own:
                 params[k] = own[k]
         if own.get("no_proxy"):
