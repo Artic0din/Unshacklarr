@@ -5080,10 +5080,9 @@ PART_WORDS = {**{numeral: str(n) for n, numeral in enumerate(
     **{word: str(n) for n, word in enumerate(NUMBER_WORDS, 1)},
     **{word: str(n) for word, n in TENS_WORDS.items()}}
 COMPOUND_PART = re.compile(
-    rf"\b(?:part|pt)(?:\.?\s+|[\s:.-]+)({'|'.join(TENS_WORDS)})[ \t-]+({'|'.join(NUMBER_WORDS[:9])})\b")
+    rf"\b(?:part|pt)(?:\.?\s+|[\s:.-]+)({'|'.join(TENS_WORDS)})(?:[ \t]+|-)({'|'.join(NUMBER_WORDS[:9])})\b")
 PART_NUMBER = re.compile(
     rf"\b(?:part|pt) (\d+|{'|'.join(sorted(PART_WORDS, key=len, reverse=True))})\b")
-PART_AT_END = re.compile(r"\bpart \d+$")
 
 
 def plain_title(text: str) -> str:
@@ -5187,9 +5186,7 @@ def same_title(a: str, b: str) -> bool:
     if parts_conflict(a, b):
         return False
     numbers = [last_number(a), last_number(b)]
-    if (None not in numbers and numbers[0] != numbers[1]
-            and not (len(part_numbers(a)) != len(part_numbers(b))
-                     and PART_AT_END.search(a) and PART_AT_END.search(b))):
+    if None not in numbers and numbers[0] != numbers[1]:
         # "the ambush part 1" is never "the ambush part 2", nor "rape on trial episode 1" "… episode 2" (0.96
         # alike: each fitted both Sonarr episodes, so neither was matched), however close the rest (by mj23au)
         return False
@@ -5276,8 +5273,7 @@ def last_number(title: str) -> int | None:
         return int(m[1])
     if (m := TITLE_NUMBER_WORD.search(title)) and not m[1]:
         return NUMBER_WORDS.index(m[2]) + 1
-    parts = part_numbers(title)
-    return parts[-1] if len(parts) == 1 else None
+    return None
 
 
 def titles_of(sonarr_eps: list[dict], tmdb_eps: list[dict], own: bool = True, plain=usable_title) -> dict[int, set]:
@@ -5351,7 +5347,15 @@ def match_by_title(service_eps: list[dict], sonarr_eps: list[dict], tmdb_eps: li
         return found
 
     listed = [(t, name) for t in service_eps if (name := usable_title(t.get("name"))) and len(keys_by_name[name]) == 1]
-    fits = [[(other, id_) for other, id_ in named if same_title(name, other)] for _, name in listed]
+
+    def fits_title(t: dict, name: str) -> list[tuple[str, int]]:
+        hits = [(other, id_) for other, id_ in named if same_title(name, other)]
+        if (first := first_story(t.get("name"))) and len(first) >= 8 and last_number(first) != last_number(name):
+            seen = {id_ for _, id_ in hits}
+            hits.extend((other, id_) for other, id_ in named if other == first and id_ not in seen)
+        return hits
+
+    fits = [fits_title(t, name) for t, name in listed]
     whole = [one_of(t, name, {id_ for _, id_ in hits}) for (t, name), hits in zip(listed, fits)]
     matches = agreed(found_in((t, ids) for (t, _), ids in zip(listed, whole)))
     # Left over: Sonarr's title as the last part of the service's ("Brazil" for iPlayer's "Investigates: Sex in
