@@ -1743,6 +1743,48 @@ def test_save_cookies_refuses_overwrite_when_adding(tmp_path, monkeypatch):
     asyncio.run(run())
 
 
+def test_concurrent_create_only_cookie_saves_never_overwrite(tmp_path, monkeypatch):
+    import threading
+    from unshacklarr import cookies
+    folder = tmp_path / "Cookies"
+    barrier = threading.Barrier(2)
+    real_normalise = cookies.normalise
+
+    def synced_normalise(text):
+        out = real_normalise(text)
+        barrier.wait(timeout=5)
+        return out
+
+    monkeypatch.setattr(cookies, "normalise", synced_normalise)
+    results = []
+    lock = threading.Lock()
+
+    def worker(profile, token):
+        row = f".x.tv\tTRUE\t/\tFALSE\t0\tsid\t{token}"
+        try:
+            cookies.save(folder, "HULU", profile, row, overwrite=False)
+            outcome = ("ok", token)
+        except cookies.CookieError as e:
+            outcome = ("err", str(e))
+        with lock:
+            results.append(outcome)
+
+    threads = [
+        threading.Thread(target=worker, args=("kids", "token-a")),
+        threading.Thread(target=worker, args=("Kids", "token-b")),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+
+    ok = [val for kind, val in results if kind == "ok"]
+    err = [val for kind, val in results if kind == "err"]
+    assert len(ok) == 1 and len(err) == 1 and "already has a cookie file" in err[0]
+    files = list((folder / "HULU").glob("*.txt"))
+    assert len(files) == 1 and ok[0].encode() in files[0].read_bytes()
+
+
 def test_validated_pairing_service_does_not_require_a_cookie_file():
     assert run_authentication_ui("validated_pairing_without_cookies") == {
         "attention": False,
