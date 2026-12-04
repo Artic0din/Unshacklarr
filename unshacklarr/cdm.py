@@ -600,7 +600,9 @@ def _local_magic_ok(wvds: Path, prds: Path, kind: str, name: str) -> bool:
         if not folder.is_dir():
             continue
         candidate = folder / f"{name}{suffix}"
-        if candidate.is_file() and not candidate.is_symlink():
+        if candidate.is_symlink():
+            return False
+        if candidate.is_file():
             try:
                 with candidate.open("rb") as fh:
                     return fh.read(len(magic)) == magic

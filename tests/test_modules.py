@@ -3198,3 +3198,12 @@ def test_save_route_state_structured_errors_and_strict_validation(cdm_routes):
     with pytest.raises(cdm.CdmError) as exc:
         cdm.save_route_state(conf, wvds, prds, "NF", widevine="new")
     assert exc.value.code == "config_read_only"
+
+    (wvds / "shadow.prd").write_bytes(b"PRD\x03\x00")
+    target_bad = conf.parent / "bad.prd"
+    target_bad.write_bytes(b"BAD")
+    (prds / "shadow.prd").symlink_to(target_bad)
+    conf.write_text("cdm:\n  default: new\n")
+    with pytest.raises(cdm.CdmError) as exc:
+        cdm.save_route_state(conf, wvds, prds, "NF", playready="shadow", verify_local_magic=True)
+    assert exc.value.code == "wrong_drm_system"
