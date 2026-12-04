@@ -43,7 +43,7 @@ import yaml
 from aiohttp import web
 
 from unshacklarr import __version__, cdm, cookies, files, i18n, jobs, offsite, options, servicecheck
-from unshacklarr.files import CREDENTIALS, PRIVATE, no_credentials, read_json, write_atomic
+from unshacklarr.files import CREDENTIALS, PRIVATE, mask_credentials, no_credentials, read_json, strip_url_secrets, write_atomic
 from unshacklarr import sync as sonarr_sync  # the schedule shows the very downloads the sync will ask for
 from unshacklarr.backend import UnshackleError
 
@@ -58,8 +58,35 @@ ALREADY_SET_UP = "DownStream is already set up. Sign in instead."
 WRONG_SETUP_CODE = "Wrong setup code. Find it in DownStream's startup log (docker logs downstream)."
 
 
-def sonarr_unreachable(error: Exception) -> str:
-    return f"Can't reach Sonarr. Check its address in Settings › Connections › Sonarr and that Sonarr is running, then try again. ({no_credentials(error)})"
+class SonarrProtocolError(ValueError):
+    """Sonarr answered, but not with the Sonarr 5 API payload expected."""
+
+
+def sonarr_answered(error: Exception) -> bool:
+    """Whether Sonarr, or whatever is at its address, answered: an error status, an unreadable or non-JSON HTTP reply,
+    or sonarr_status's missing /api/v5. Not a connection failure, timeout, bad URL, or invalid header before sending."""
+    if isinstance(error, requests.RequestException):
+        return error.response is not None or isinstance(
+            error, (requests.JSONDecodeError, requests.exceptions.ContentDecodingError, requests.exceptions.ChunkedEncodingError)
+        )
+    return isinstance(error, (SonarrProtocolError, json.JSONDecodeError))
+
+
+def sonarr_failure(error: Exception, name: str = "") -> str:
+    """Why a request to Sonarr, or to the other Sonarr of that name, failed: refused or failed when it answered,
+    can't be reached when no answer came."""
+    who, detail = f"Sonarr {name}" if name else "Sonarr", no_credentials(error)
+    if not sonarr_answered(error):
+        return f"Sonarr {name} is unreachable: {detail}" if name else (
+            f"Can't reach Sonarr. Check its address in Settings › Connections › Sonarr and that Sonarr is running, then try again. ({detail})")
+    if (
+        isinstance(error, requests.HTTPError)
+        and error.response is not None
+        and error.response.status_code == 401
+        and not error.response.headers.get("WWW-Authenticate", "").strip()
+    ):
+        return f"{who} refused the API key. Copy it again from Sonarr's Settings › General, then try again."
+    return f"{who} answered with an error. Check its address and Sonarr's log, then try again. ({detail})"
 
 # Streaming sites, and the codes a service for each goes by in one Unshackle or another (HBO Max is MAX here,
 # HMAX there), best first: for a site no installed service names in its help, the first of them installed.
@@ -1129,7 +1156,7 @@ async def state(_):
     try:
         series = await sonarr_side
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e))
     cards = await asyncio.to_thread(run_cards) if sonarr_sync.RUNS_DIR.exists() else []
     authentication_entries = await asyncio.to_thread(authentication_services, service_entries)
     others, only_there = await asyncio.to_thread(sonarrs_of_series, {s["tvdbId"] for s in series})
@@ -1252,24 +1279,15 @@ def check_service(service: str, known: dict | None, where: str) -> list[dict] | 
     return known[service]
 
 
-SIGN_IN_OPTIONS = ("profile", "proxy", "no_proxy", "remote", "server")  # what picks the login and the server of a call
-
-
-def sign_in_params(dl: dict) -> dict:
-    """The download options a lookup on a service sends with it: its profile, proxy and server, nothing else."""
-    return {k: v for k, v in options.to_params(dl, options.dl_specs()).items() if k in SIGN_IN_OPTIONS}
-
-
 async def series_search(request):
     """A series looked up by name on its service, with its profile and proxy, for its URL; nothing downloaded."""
     body = await json_object(request)
     show, query = body.get("show") or {}, str(body.get("query") or "").strip()[:200]
     if not show.get("service") or not query:
         raise web.HTTPBadRequest(text="Pick a service and type a name first")
-    dl, _ = sonarr_sync.stacked(show, read_config())
-    params = sign_in_params(dl)
     try:
         backend = await asyncio.to_thread(sonarr_sync.backend_for, show["service"])
+        params = await asyncio.to_thread(sonarr_sync.sign_in_params, show, read_config(), backend)
         found = await asyncio.to_thread(backend.call, "POST", "/api/search", json={**params, "service": show["service"], "query": query})
     except UnshackleError as e:
         if re.search(r"not (supported|implemented)|NotImplemented", str(e), re.IGNORECASE):
@@ -2157,12 +2175,11 @@ def named_titles(links: list[dict], tmdb_id: int) -> list[dict]:
 def search_series_url(service: str, title: str, limited_raises: bool = False) -> str | None:
     """The series' address on its service when its search has exactly one result of that title. serve's limit
     raised when asked (a background pass then stops, rather than keep a search that was never made)."""
-    show = {"service": service}
-    dl, _ = sonarr_sync.stacked(show, read_config())
-    params = sign_in_params(dl)
     query = TITLE_QUALIFIER.sub("", title)
     try:
-        found = sonarr_sync.backend_for(service).call("POST", "/api/search", json={**params, "service": service, "query": query})
+        backend = sonarr_sync.backend_for(service)
+        params = sonarr_sync.sign_in_params({"service": service}, read_config(), backend)
+        found = backend.call("POST", "/api/search", json={**params, "service": service, "query": query})
     except UnshackleError as e:
         if limited_raises and getattr(e, "retry_after", 0):
             raise
@@ -2804,7 +2821,7 @@ def sonarr_health() -> dict:
     try:
         return {"ok": True, "version": sonarr_get_version()}
     except (requests.RequestException, ValueError) as e:
-        return {"ok": False, "error": sonarr_unreachable(e)}
+        return {"ok": False, "error": sonarr_failure(e), "answered": sonarr_answered(e)}
 
 
 def sonarr_get_version() -> str:
@@ -2824,7 +2841,7 @@ def other_sonarr_health(inst: dict) -> dict:
     try:
         return {"ok": True, "version": sonarr_status(inst["url"], inst["api_key"])}
     except (requests.RequestException, ValueError) as e:
-        return {"ok": False, "error": f"Sonarr {inst['name']} is unreachable: {no_credentials(e)}"}
+        return {"ok": False, "error": sonarr_failure(e, inst["name"]), "answered": sonarr_answered(e)}
 
 
 def check_health() -> None:
@@ -2845,7 +2862,8 @@ def check_health() -> None:
         if not (settings.get("events") or {}).get("down", True):
             continue
         if failures_in_a_row[name] == 2:
-            sonarr_sync.notify(settings, "error", f"{label} is unreachable", f"{state.get('error')}\nDownloads wait until it is back.")
+            sonarr_sync.notify(settings, "error", f"{label} answers with errors" if state.get("answered") else f"{label} is unreachable",
+                               f"{state.get('error')}\nDownloads wait until it is back.")
         elif was_down and state["ok"]:
             sonarr_sync.notify(settings, "success", f"{label} is back", "Downloads carry on.")
 
@@ -3205,11 +3223,14 @@ async def list_cookies(_):
 async def save_cookies(request):
     body = await json_object(request)
     service, profile, text = (body.get(key, "") for key in ("service", "profile", "text"))
+    overwrite = body.get("overwrite", True)
     if not all(isinstance(field, str) for field in (service, profile, text)):
         raise web.HTTPBadRequest(text="Cookie import fields must be strings")
+    if not isinstance(overwrite, bool):
+        raise web.HTTPBadRequest(text="Cookie overwrite flag must be a boolean")
     try:
         folder = await asyncio.to_thread(cookies_folder)
-        saved = await asyncio.to_thread(cookies.save, folder, service, profile, text)
+        saved = await asyncio.to_thread(cookies.save, folder, service, profile, text, overwrite=overwrite)
     except (cookies.CookieError, cdm.CdmError, UnshackleError) as e:
         raise web.HTTPBadRequest(text=no_credentials(e))
     except OSError as e:
@@ -3914,8 +3935,8 @@ async def stop_job(request):
     if not BATCH_ID.fullmatch(batch):
         raise web.HTTPBadRequest(text=UNKNOWN_JOB)
     await asyncio.to_thread(sonarr_sync.pause_job, batch, True)
-    for episode_id, card in list(sonarr_sync.waiting.items()):
-        if card.get("batch") == batch and (taken := await asyncio.to_thread(sonarr_sync.take_out, episode_id)):
+    for card_id, card in list(sonarr_sync.waiting.items()):
+        if card.get("batch") == batch and (taken := await asyncio.to_thread(sonarr_sync.take_out, card_id)):
             await asyncio.to_thread(sonarr_sync.cancel_queued, taken)
     cancelled = 0
     active_attempts: set[str] = set()
@@ -4040,11 +4061,11 @@ def unqueue_audio_question(episode_id: int) -> bool:
 
 
 async def unqueue(request):
-    """Take an episode out of its job's queue: it is skipped when its turn comes."""
-    episode_id = int(request.match_info["episode_id"])
-    card = await asyncio.to_thread(sonarr_sync.take_out, episode_id)
+    """Take an episode out of its job's queue: it is skipped when its turn comes. ?sonarr=: another Sonarr's episode."""
+    episode_id, sonarr = int(request.match_info["episode_id"]), request.query.get("sonarr", "")
+    card = await asyncio.to_thread(sonarr_sync.take_out, sonarr_sync.queued_id(sonarr, episode_id))
     if card is None:
-        if not await asyncio.to_thread(unqueue_audio_question, episode_id):
+        if sonarr or not await asyncio.to_thread(unqueue_audio_question, episode_id):  # audio questions are the main Sonarr's
             raise web.HTTPConflict(text="This episode has already started")
     else:
         await asyncio.to_thread(sonarr_sync.cancel_queued, card)
@@ -4426,7 +4447,7 @@ async def schedule(_):
     try:
         missing = await asyncio.to_thread(wanted)
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e))
     runs = await asyncio.to_thread(latest_runs)
     return web.json_response({
         "nextSync": next_sync(now).isoformat(),
@@ -4459,7 +4480,7 @@ async def calendar(request):
         ) if (ep.get("series") or {}).get("tvdbId") not in own]
         episodes += await asyncio.to_thread(sonarr_sync.broadcast_episodes, config, start, start + timedelta(days=days), plans)
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e))
     runs = await asyncio.to_thread(latest_runs)
     return web.json_response(await asyncio.to_thread(lambda: [  # each looks for its folder on the downloads mount
         d for ep in sorted(episodes, key=lambda e: e.get("airDateUtc") or "")
@@ -4922,7 +4943,7 @@ async def episodes(request):
     try:  # each episode with its file in one answer, not the files asked apart
         eps = await asyncio.to_thread(on_sonarr, inst, sonarr_sync.sonarr_get, "episode", seriesId=series_id, includeSubresources="episodeFile")
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e, inst["name"] if inst else ""))
     return web.json_response([
         {**{k: e.get(k) for k in ("id", "seasonNumber", "episodeNumber", "title", "airDateUtc", "hasFile", "monitored")},
          "file": file_summary(e["episodeFile"]) if e.get("hasFile") and e.get("episodeFile") else None}
@@ -4991,7 +5012,7 @@ async def series_fresh(request):
     try:
         s = await asyncio.to_thread(sonarr_sync.sonarr_get, f"series/{int(request.match_info['series_id'])}")
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e)) from None
+        raise web.HTTPBadGateway(text=sonarr_failure(e)) from None
     kept = sonarr_sync._series_by_tvdb.get("", (0.0, {}))[1]
     if s.get("tvdbId") in kept:
         kept[s["tvdbId"]] = s  # the library kept here: the sync's labels say its new title too
@@ -5041,12 +5062,27 @@ def tmdb_episodes(tmdb_id: int) -> list[dict]:
     return list(episodes.values())
 
 
+NUMBER_WORDS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+                "seventeen eighteen nineteen twenty").split()
+TENS_WORDS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+PART_WORDS = {**{numeral: str(n) for n, numeral in enumerate(
+    "i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx".split(), 1)},
+    **{word: str(n) for n, word in enumerate(NUMBER_WORDS, 1)},
+    **{word: str(n) for word, n in TENS_WORDS.items()}}
+COMPOUND_PART = re.compile(
+    rf"\b(?:part|pt)(?:\.?\s+|[\s:.-]+)({'|'.join(TENS_WORDS)})(?:[ \t]+|-)({'|'.join(NUMBER_WORDS[:9])})\b")
+PART_NUMBER = re.compile(
+    rf"\b(?:part|pt) (\d+|{'|'.join(sorted(PART_WORDS, key=len, reverse=True))})\b")
+
+
 def plain_title(text: str) -> str:
     """A title to compare: no accents, case, punctuation or "(1/2)"; TVDB's part "(2)" as the services write it, "part 2"
-    (one or two digits: "Special (2023)" is a year, left as it is)."""
+    (one or two digits: "Special (2023)" is a year, left as it is), and so "Pt II", "Part II", or "Part Two" too (not "Malcolm X")."""
     text = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
     text = re.sub(r"\(\s*(\d{1,2})\s*\)\s*$", r" part \1", re.sub(r"\(\s*\d+\s*/\s*\d+\s*\)", "", text).rstrip())
-    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+    text = COMPOUND_PART.sub(lambda m: f"part {TENS_WORDS[m[1]] + NUMBER_WORDS.index(m[2]) + 1}", text)
+    text = re.sub(r"[^a-z0-9]+", " ", text).strip()
+    return PART_NUMBER.sub(lambda m: f"part {PART_WORDS.get(m[1], m[1])}", text)
 
 
 GENERIC_TITLE = re.compile(r"(tba|tbd|tbc|episode|episodio|folge|aflevering|emission)( \d+)?")  # MyTF1's "Émission 7" too
@@ -5072,8 +5108,9 @@ PART_MARKER = re.compile(r"\(\s*\d+\s*/\s*\d+\s*\)")  # "(1 / 2)": a part of an 
 def first_story(text: str | None) -> str:
     """The first of the stories a title joins with "/", plain: 9Now's "Ep 166 Pretty Little Penny/Passed in Not
     Passed Out" is "pretty little penny"; "" for a title of one story ("24/7" and "(1/2)" join none)."""
-    stories = re.split(r"(?<!\d)/(?!\d)", text or "")
-    return usable_title(stories[0]) if len(stories) > 1 else ""
+    marked = PART_MARKER.sub(lambda m: m[0].replace("/", "\0"), text or "")
+    parts = re.split(r"(?<!\d)/|/(?!\d)", marked)
+    return usable_title(parts[0].replace("\0", "/")) if len(parts) > 1 else ""
 
 
 def stories(text: str | None) -> tuple[str, ...]:
@@ -5127,8 +5164,6 @@ def tvdb_titles(tvdb_id: int) -> dict[str, str]:
 
 
 TITLE_NUMBER = re.compile(r"(?:^|\D)(\d+)$")  # a plain title's last number: "… part 2", "… episode 2", "… 2"
-NUMBER_WORDS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
-                "seventeen eighteen nineteen twenty").split()
 # "… part two" ends a number too; after a tens word ("twenty one", 21) it is no number of its own
 TITLE_NUMBER_WORD = re.compile(rf"(?:^|\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety) | )({'|'.join(NUMBER_WORDS)})$")
 
@@ -5138,6 +5173,8 @@ def same_title(a: str, b: str) -> bool:
     """Two plain titles naming the same episode: a longer one when close (accents, a typo) or one holds the
     other; a short one (a country, under 8 letters) when the same, or spelt alike from the same start (Serbie,
     Serbia) but never merely close (Mali, Malibu; Chili, Chine)."""
+    if parts_conflict(a, b):
+        return False
     numbers = [last_number(a), last_number(b)]
     if None not in numbers and numbers[0] != numbers[1]:
         # "the ambush part 1" is never "the ambush part 2", nor "rape on trial episode 1" "… episode 2" (0.96
@@ -5183,7 +5220,10 @@ def same_stories(a: tuple[str, ...], b: tuple[str, ...], like) -> bool:
 
 def spelt_alike(a: str, b: str) -> bool:
     """Two stories that are one once their spaces are set aside: "runaround" is "the run around"."""
-    return same_title(a, b) or last_number(a) == last_number(b) and same_title(a.replace(" ", ""), b.replace(" ", ""))
+    return same_title(a, b) or (
+        not parts_conflict(a, b) and last_number(a) == last_number(b)
+        and same_title(a.replace(" ", ""), b.replace(" ", ""))
+    )
 
 
 def not_another(a: str, b: str) -> bool:
@@ -5194,7 +5234,7 @@ def not_another(a: str, b: str) -> bool:
     if same_title(a, b) or spelt_alike(a, b):
         return True
     few, many = sorted((a.split(), b.split()), key=len)
-    return bool(few) and last_number(a) == last_number(b) and few in (many[:len(few)], many[-len(few):])
+    return bool(few) and not parts_conflict(a, b) and last_number(a) == last_number(b) and few in (many[:len(few)], many[-len(few):])
 
 
 @functools.lru_cache(maxsize=1 << 14)
@@ -5202,11 +5242,28 @@ def letters(title: str) -> collections.Counter:
     return collections.Counter(title)
 
 
+PART_IN_TITLE = re.compile(r"\bpart (\d+)\b")
+
+
+@functools.lru_cache(maxsize=1 << 14)
+def part_numbers(title: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in PART_IN_TITLE.findall(title))
+
+
+def parts_conflict(a: str, b: str) -> bool:
+    pa, pb = part_numbers(a), part_numbers(b)
+    if not (pa and pb):
+        return False
+    return pa != pb if len(pa) == len(pb) else not (set(pa) & set(pb))
+
+
 @functools.lru_cache(maxsize=1 << 14)
 def last_number(title: str) -> int | None:
     if m := TITLE_NUMBER.search(title):
         return int(m[1])
-    return NUMBER_WORDS.index(m[2]) + 1 if (m := TITLE_NUMBER_WORD.search(title)) and not m[1] else None
+    if (m := TITLE_NUMBER_WORD.search(title)) and not m[1]:
+        return NUMBER_WORDS.index(m[2]) + 1
+    return None
 
 
 def titles_of(sonarr_eps: list[dict], tmdb_eps: list[dict], own: bool = True, plain=usable_title) -> dict[int, set]:
@@ -5280,7 +5337,15 @@ def match_by_title(service_eps: list[dict], sonarr_eps: list[dict], tmdb_eps: li
         return found
 
     listed = [(t, name) for t in service_eps if (name := usable_title(t.get("name"))) and len(keys_by_name[name]) == 1]
-    fits = [[(other, id_) for other, id_ in named if same_title(name, other)] for _, name in listed]
+
+    def fits_title(t: dict, name: str) -> list[tuple[str, int]]:
+        hits = [(other, id_) for other, id_ in named if same_title(name, other)]
+        if (first := first_story(t.get("name"))) and len(first) >= 8 and last_number(first) != last_number(name):
+            seen = {id_ for _, id_ in hits}
+            hits.extend((other, id_) for other, id_ in named if other == first and id_ not in seen and not elsewhere(id_, name))
+        return hits
+
+    fits = [fits_title(t, name) for t, name in listed]
     whole = [one_of(t, name, {id_ for _, id_ in hits}) for (t, name), hits in zip(listed, fits)]
     matches = agreed(found_in((t, ids) for (t, _), ids in zip(listed, whole)))
     # Left over: Sonarr's title as the last part of the service's ("Brazil" for iPlayer's "Investigates: Sex in
@@ -5336,11 +5401,9 @@ def match_by_title(service_eps: list[dict], sonarr_eps: list[dict], tmdb_eps: li
 
 def list_titles(show: dict) -> list[dict]:
     """The series' titles on its service, with its profile, proxy and service options: nothing downloaded."""
-    dl, own = sonarr_sync.stacked(show, read_config())
-    params = sign_in_params(dl)
-    if service := options.to_params(own, options.service_specs(sonarr_sync.service_entry(show["service"]))):
-        params["service_params"] = service
-    return sonarr_sync.backend_for(show["service"]).call("POST", "/api/list-titles", json={**params, "service": show["service"], "title_id": str(show["title"])})["titles"]
+    backend = sonarr_sync.backend_for(show["service"])
+    params = sonarr_sync.serve_params(show, read_config(), backend)
+    return backend.call("POST", "/api/list-titles", json={**params, "service": show["service"], "title_id": str(show["title"])})["titles"]
 
 
 SEASON_MAP_FROM = 3  # episodes listed, at least, for a season map to be suggested
@@ -5388,10 +5451,10 @@ def season_stem(titles: list) -> str:
 def page_of_season(show: dict, name: str, aired: int) -> dict | None:
     """A show of its own on the series' service for one of its seasons: one search result of that very name, not the
     series' own page, whose listing holds at least half of the season's aired episodes in one of its seasons."""
-    dl, _ = sonarr_sync.stacked(show, read_config())  # as search_series_url: the series' profile and proxy
-    params = sign_in_params(dl)
     try:
-        found = sonarr_sync.backend_for(show["service"]).call("POST", "/api/search", json={**params, "service": show["service"], "query": name})
+        backend = sonarr_sync.backend_for(show["service"])
+        params = sonarr_sync.sign_in_params(show, read_config(), backend)
+        found = backend.call("POST", "/api/search", json={**params, "service": show["service"], "query": name})
     except UnshackleError as e:
         print(f"Search {show['service']} for {name!r}: {no_credentials(e)}", flush=True)
         return None
@@ -5583,13 +5646,17 @@ def probe_one(show: dict, series_id: int, title: str, seasons: dict | None) -> d
             del available[id_]
         available[match["episodeId"]] = by_its_title(key, match)
     checks = []
+    owned = {a["service"] for a in available.values()}
+    owned_base = {key.split(".")[0] for key in owned}
     for e in checked:  # as the sync and the Episodes tab find them: by title too, not by number alone (by mj23au)
         sxxeyy = f"S{e['seasonNumber']:02}E{e['episodeNumber']:02}"
         theirs = sonarr_sync.service_episode(show, e["seasonNumber"], e["episodeNumber"])
         if have := available.get(e["id"]):
             theirs, hit = have["service"], by_key.get(have["service"]) or {"name": have.get("name")}
         else:
-            hit = by_key.get(theirs or "")
+            key = theirs or ""
+            taken = (key in owned_base) if "." not in key else (key in owned or key.split(".")[0] in owned)
+            hit = None if taken else by_key.get(key)
         checks.append({
             "sxxeyy": sxxeyy, "service": theirs, "aired": e["airDateUtc"] <= now, "air": e["airDateUtc"], "hasFile": e.get("hasFile"),
             "found": bool(hit), "name": (hit or {}).get("name"), "file": f"{dots(name)}.{sxxeyy}….mkv" if name else None,
@@ -5885,6 +5952,7 @@ async def probe(request):
     if not show.get("service") or not show.get("title"):
         raise web.HTTPBadRequest(text="Pick a service and its URL first")
     show = {**show, "season_map": {int(k): int(v) for k, v in (show.get("season_map") or {}).items()}}
+    inst = None
     try:
         inst = sonarr_named(str(body.get("sonarr") or ""))  # a series in another Sonarr only: its episodes there
         found = await asyncio.to_thread(on_sonarr, inst, probe_series, show, int(body.get("seriesId") or 0), str(body.get("title") or ""), True)
@@ -5902,7 +5970,7 @@ async def probe(request):
     except UnshackleError as e:
         raise web.HTTPBadGateway(text=no_credentials(e))
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e, inst["name"] if inst else ""))
 
 
 async def release_seen(request):
@@ -6056,7 +6124,7 @@ def cdm_refusal(ids: list[int]) -> str:
     try:
         episodes = sonarr_sync.chosen_episodes(ids)
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e, (sonarr_sync.instance() or {}).get("name", "")))
     pages = [sonarr_sync.season_page(show, ep["seasonNumber"]) for ep in episodes if (show := shows.get(ep["series"]["tvdbId"]))]
     return next((lacking[p["service"]] for p in pages  # a device named for the season's service needs no mapping
                  if p["service"] in lacking and not sonarr_sync.stacked(p, config)[0].get("--cdm")), "")
@@ -6935,7 +7003,7 @@ def scan_upgrades_in(inst: dict | None, name: str, only: set | None = None) -> b
         return not failed
     except requests.RequestException as err:
         upgrade_scan["errors"] += 1
-        print(f"Upgrades: Sonarr is unreachable: {no_credentials(err)}", flush=True)
+        print(f"Upgrades: {sonarr_failure(err, name)}", flush=True)
         return False
     finally:
         upgrade_scan.update(running=False, series="")
@@ -7023,7 +7091,7 @@ def scan_languages() -> None:
                                                  "stopped": language_scan["stop"]}))
     except requests.RequestException as err:
         language_scan["errors"] += 1
-        print(f"Languages: Sonarr is unreachable: {no_credentials(err)}", flush=True)
+        print(f"Languages: {sonarr_failure(err)}", flush=True)
     finally:
         language_scan.update(running=False, series="")
 
@@ -7047,7 +7115,7 @@ async def languages_action(request):
             await asyncio.to_thread(sonarr_sync.sonarr_get, "system/status")
         except requests.RequestException as e:
             language_scan["running"] = False
-            raise web.HTTPBadGateway(text=sonarr_unreachable(e)) from None
+            raise web.HTTPBadGateway(text=sonarr_failure(e)) from None
         threading.Thread(target=scan_languages, daemon=True).start()
     return web.json_response({"running": language_scan["running"]})
 
@@ -7151,7 +7219,7 @@ def library_check(root: str, local: str) -> dict:
             return out
         files = sonarr_sync.sonarr_get("episodefile", seriesId=serie["id"])
     except requests.RequestException as e:
-        out["why"] = sonarr_unreachable(e)
+        out["why"] = sonarr_failure(e)
         return out
     if not files:
         out["why"] = "Sonarr has no episode file to try"
@@ -7270,7 +7338,7 @@ async def missing(request):
     try:
         items = await asyncio.to_thread(on_sonarr, inst, missing_of_managed, int(days) if days else None)
     except requests.RequestException as e:
-        raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+        raise web.HTTPBadGateway(text=sonarr_failure(e, inst["name"] if inst else ""))
     return web.json_response({"items": items})
 
 
@@ -7307,8 +7375,9 @@ def mask_passwords(text: str) -> str:
 
 
 def scrubbed(text: str, hosts: set[str] = frozenset()) -> str:
-    text = mask_passwords(text)
+    text = mask_credentials(mask_passwords(text))  # mask_passwords first, while a password that took a ? or # can still be seen
     text = SECRET_LIKE[0][0].sub(SECRET_LIKE[0][1], text)  # URL queries first: an address in a URL's path takes its "//"
+    text = strip_url_secrets(text, query_placeholder="?…")
     text = SECRET_LIKE[-1][0].sub(SECRET_LIKE[-1][1], text)  # then e-mail addresses: masking their domain would leave the name
     for host in sorted(hosts, key=len, reverse=True):  # before the token rule: a long host label would hide the rest
         name = re.escape(host)
@@ -7358,6 +7427,16 @@ def no_proxy_host(value):
     return value
 
 
+def _scrub_value(value, hosts: set[str]):
+    if isinstance(value, str):
+        return scrubbed(value, hosts)
+    if isinstance(value, list):
+        return [_scrub_value(item, hosts) for item in value]
+    if isinstance(value, dict):
+        return {scrubbed(k, hosts) if isinstance(k, str) else k: _scrub_value(v, hosts) for k, v in value.items()}
+    return value
+
+
 def diagnostic(run_id: str) -> str:
     """One attempt, as an issue needs it: versions, the series' settings and the settings (secrets masked, as the
     page gets them), what was up, then the attempt's card and the end of its log, scrubbed of tokens and keys."""
@@ -7381,16 +7460,20 @@ def diagnostic(run_id: str) -> str:
     via = str((card.get("setup") or {}).get("via") or "")
     if via and via != "this computer" and not via.startswith("remote server"):  # another serve's host: its name only
         card = {**card, "setup": {**card["setup"], "via": via.split(" (")[0] if " (" in via else "another computer"}}
+    scrubbed_show = _scrub_value(show, private_hosts)
+    scrubbed_settings = _scrub_value(settings, private_hosts)
+    scrubbed_card = _scrub_value({k: v for k, v in card.items() if k != "live"}, private_hosts)
+    scrubbed_tail = scrubbed("\n".join(tail), private_hosts).split("\n") if tail else []
     parts = [
-        f"# DownStream diagnostic: {card.get('series')} {card.get('sxxeyy')}",
-        f"DownStream {__version__}{f' ({BUILD})' if BUILD else ''} · Unshackle {health['unshackle'].get('version') or '?'} · Python {sys.version.split()[0]}",
+        scrubbed(f"# DownStream diagnostic: {card.get('series')} {card.get('sxxeyy')}", private_hosts),
+        scrubbed(f"DownStream {__version__}{f' ({BUILD})' if BUILD else ''} · Unshackle {health['unshackle'].get('version') or '?'} · Python {sys.version.split()[0]}", private_hosts),
         f"Sonarr up: {health['sonarr'].get('ok')} · Unshackle up: {health['unshackle'].get('ok')}",
-        "## The series' settings", "```json", json.dumps(show, indent=1, ensure_ascii=False), "```",
-        "## Settings", "```json", json.dumps(settings, indent=1, ensure_ascii=False), "```",
-        "## The attempt", "```json", json.dumps({k: v for k, v in card.items() if k != "live"}, indent=1, ensure_ascii=False), "```",
-        f"## Its log (last {len(tail)} lines)", "```", *tail, "```",
+        "## The series' settings", "```json", json.dumps(scrubbed_show, indent=1, ensure_ascii=False), "```",
+        "## Settings", "```json", json.dumps(scrubbed_settings, indent=1, ensure_ascii=False), "```",
+        "## The attempt", "```json", json.dumps(scrubbed_card, indent=1, ensure_ascii=False), "```",
+        f"## Its log (last {len(tail)} lines)", "```", *scrubbed_tail, "```",
     ]
-    return scrubbed("\n".join(parts), private_hosts) + "\n"
+    return "\n".join(parts) + "\n"
 
 
 async def run_diagnostic(request):
@@ -7689,7 +7772,8 @@ async def runs(request):
         if not sonarr_sync.EpisodeRun.active and not sonarr_sync.waiting:
             return web.json_response([])
         return web.json_response(await asyncio.to_thread(live_run_cards))
-    cards = await asyncio.to_thread(run_cards) if sonarr_sync.RUNS_DIR.exists() else []
+    cards = (await asyncio.to_thread(run_cards)
+             if sonarr_sync.RUNS_DIR.exists() or sonarr_sync.waiting or sonarr_sync.EpisodeRun.active else [])
     if request.query.get("live"):
         cards = [c for c in cards if c.get("outcome") == "running"]
     return web.json_response(cards)
@@ -8134,6 +8218,7 @@ async def v1_start_download(request):
         if not (read_config()["series"].get(tvdb) or {}).get("service"):
             raise web.HTTPNotFound(text=f"DownStream downloads no series with TVDB id {tvdb}: set it up on its page first")
         names = [f"S{int(m[1]):02}E{int(m[2]):02}" for m in (re.fullmatch(r"S(\d+)E(\d+)", x) for x in names)]
+        failed_sonarr = ""
         try:
             if by_service:  # the service's codes, as the main Sonarr numbers them (its listing holds the main one's ids)
                 found, missing = await asyncio.to_thread(sonarr_codes_of_service, tvdb, names)
@@ -8141,9 +8226,10 @@ async def v1_start_download(request):
                     svc = (read_config()["series"].get(tvdb) or {}).get("service") or "the service"
                     raise web.HTTPNotFound(text=f"No episode of Sonarr is {svc}'s {', '.join(missing)} for this series")
                 names = [found[x] for x in names]
+            failed_sonarr = inst["name"] if inst else ""
             ids = await asyncio.to_thread(on_sonarr, inst, episode_ids_of, tvdb, names)
         except requests.RequestException as e:
-            raise web.HTTPBadGateway(text=sonarr_unreachable(e))
+            raise web.HTTPBadGateway(text=sonarr_failure(e, failed_sonarr))
     if not ids or not isinstance(ids, list) or not all(type(i) is int and i > 0 for i in ids):
         raise web.HTTPBadRequest(text='Give "episodeIds", or "tvdbId" and "episodes" such as ["S01E02"]')
     if len(ids) > 100:
@@ -8189,8 +8275,9 @@ async def v1_start_download(request):
 
 async def v1_stop(request):
     """Stop a download: one running is cancelled, one still queued leaves the queue."""
-    if m := re.fullmatch(r"waiting-(\d+)", request.match_info["run_id"]):
-        card = await asyncio.to_thread(sonarr_sync.take_out, int(m[1]))
+    if m := re.fullmatch(r"waiting-(?:([0-9a-f]+)-)?(\d+)", run_id := request.match_info["run_id"]):  # a queued card (queued_id)
+        card_id = f"waiting-{m.group(1)}-{int(m.group(2))}" if m.group(1) else f"waiting-{int(m.group(2))}"
+        card = await asyncio.to_thread(sonarr_sync.take_out, card_id)
         if card is None:
             raise web.HTTPConflict(text="This download has already started")
         await asyncio.to_thread(sonarr_sync.cancel_queued, card)
@@ -8353,7 +8440,7 @@ async def setup_restore(request):
         await asyncio.to_thread(sonarr_status, settings["sonarr_url"], settings["sonarr_api_key"])
         checks["sonarr"] = {"ok": True}
     except (requests.RequestException, ValueError) as e:
-        checks["sonarr"] = {"ok": False, "error": sonarr_unreachable(e)}
+        checks["sonarr"] = {"ok": False, "error": sonarr_failure(e)}
     try:
         await asyncio.to_thread(check_unshackle, settings)
         checks["unshackle"] = {"ok": True}
@@ -8394,12 +8481,13 @@ async def logout(request):
 
 def sonarr_status(url: str, key: str) -> str:
     r = requests.get(f"{url.rstrip('/')}/{sonarr_sync.SONARR_API}/system/status", headers={"X-Api-Key": key}, timeout=10)
-    if r.status_code == 401:
-        raise ValueError("Sonarr refused the API key")
     if r.status_code == 404:
-        raise ValueError("Sonarr has no /api/v5 at this address: check its URL base, or update it to Sonarr 5")
+        raise SonarrProtocolError("Sonarr has no /api/v5 at this address: check its URL base, or update it to Sonarr 5")
     r.raise_for_status()
-    return r.json().get("version", "?")
+    body = r.json()
+    if not isinstance(body, dict):
+        raise SonarrProtocolError("Sonarr returned an unexpected JSON reply")
+    return body.get("version", "?")
 
 
 def stored_key_for(url: str, what: str = "sonarr") -> str:
@@ -8434,8 +8522,9 @@ async def test_sonarr(request):
         raise web.HTTPBadRequest(text="Enter the API key to test this Sonarr")
     try:
         version = await asyncio.to_thread(sonarr_status, url, key)
-    except (requests.RequestException, ValueError) as e:
-        raise web.HTTPBadGateway(text=f"Can't reach Sonarr. Check its address and API key, and that Sonarr is running, then try again. ({no_credentials(e)})")
+    except (requests.RequestException, ValueError) as e:  # the setup tests here too, before there is a Settings to point to
+        raise web.HTTPBadGateway(text=sonarr_failure(e) if sonarr_answered(e) else
+                                 f"Can't reach Sonarr. Check its address and API key, and that Sonarr is running, then try again. ({no_credentials(e)})")
     return web.json_response({"version": version})
 
 
@@ -8453,7 +8542,7 @@ def check_unshackle(settings: dict) -> int:
     try:
         return service_count(probe.services())
     finally:
-        probe.stop()  # a local serve started for the test only
+        probe.close()  # a local serve started for the test only
 
 
 async def test_unshackle(request):
@@ -8509,7 +8598,7 @@ async def setup(request):
     try:
         await asyncio.to_thread(sonarr_status, settings["sonarr_url"], settings["sonarr_api_key"])
     except (requests.RequestException, ValueError) as e:
-        raise web.HTTPBadRequest(text=f"Could not reach Sonarr with these settings: {no_credentials(e)}")
+        raise web.HTTPBadRequest(text=sonarr_failure(e) if sonarr_answered(e) else f"Could not reach Sonarr with these settings: {no_credentials(e)}")
     if not settings["sonarr_downloads"]:
         raise web.HTTPBadRequest(text="Enter the downloads folder as Sonarr sees it")
     config["settings"] = settings
@@ -8585,7 +8674,7 @@ async def same_origin_only(request, handler):
 
 async def stop_unshackle(app):
     yield
-    await asyncio.to_thread(UNSHACKLE.stop)  # a local serve goes with us
+    await asyncio.to_thread(UNSHACKLE.close)  # a local serve goes with us, and no thread still running starts another
 
 
 SECURITY_HEADERS = {

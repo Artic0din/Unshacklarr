@@ -82,14 +82,16 @@ function renderSonarrState(st = S.health?.sonarr || {}, tested = false) {
   $("#sx-open").hidden = !web;
   if (web) $("#sx-open").href = web;
   box.className = `sx-state ${st.ok ? "ok" : st.ok === false ? "down" : ""}`;
-  box.querySelector("b").textContent = st.ok ? `Connected${st.version ? ` · Sonarr ${st.version}` : ""}` : st.ok === false ? "Unreachable" : "Checking…";
-  box.querySelector("small").textContent = st.ok ? (tested ? "Tested just now" : "Checked a moment ago") : st.ok === false ? String(st.error || "").replace(/^Sonarr is unreachable: /, "") : "";
+  // a failed test comes as its message alone: the line below says whether Sonarr refused or was not reached
+  box.querySelector("b").textContent = st.ok ? `Connected${st.version ? ` · Sonarr ${st.version}` : ""}` : st.ok === false ? "Not connected" : "Checking…";
+  box.querySelector("small").textContent = st.ok ? (tested ? "Tested just now" : "Checked a moment ago") : st.ok === false ? String(st.error || "") : "";
 }
 document.querySelectorAll("[data-health]").forEach((b) => b.onclick = () => openSettings(b.dataset.health));
 
 const CLEAR_CACHE_WHY = "Deletes Unshackle's cache, sign-ins included: services sign in again next time";
-let confirmingClear = false;  // the question under Maintenance is open
+let confirmingClear = false, unshackleDrawn = false;  // the question under Maintenance is open; status has been drawn once
 function renderUnshackleStatus(st) {
+  unshackleDrawn = true;
   const local = st.mode === "local";
   const dashboard = (st.caps || []).some((c) => c.name === "Dashboard" && c.ok);  // a remote serve's log, with its dashboard key
   $("#ux-run").replaceChildren(...(local ? [
@@ -177,14 +179,16 @@ function renderUnshackleStatus(st) {
         title: t.installed ? `${t.name} ${t.version || ""}`.trim() : `${t.name} is missing${t.required ? "" : " (optional)"}` },
         icon(t.installed ? "check" : "x", "inl"), t.name))))] : []));
 }
-async function loadUnshackleStatus() {
-  $("#u-status").replaceChildren(loading("Checking Unshackle…"));
+async function loadUnshackleStatus(replaceLoading = false) {
+  if (replaceLoading || (!unshackleDrawn && !$("#u-status > .loading"))) $("#u-status").replaceChildren(loading("Checking Unshackle…"));
   await refreshHealth(true);
 }
 async function restartUnshackle() {
-  $("#u-status").replaceChildren(loading("Restarting Unshackle…"));
+  const box = loading("Restarting Unshackle…");
+  if (box?.dataset) box.dataset.restarting = "1";
+  $("#u-status").replaceChildren(box);
   try { renderUnshackleStatus(await api("/api/unshackle/restart", { method: "POST", wait: 120 })); toast("Unshackle restarted"); }
-  catch (e) { toast(e.message, true); loadUnshackleStatus(); }
+  catch (e) { toast(e.message, true); await loadUnshackleStatus(true); }
 }
 async function showServeLog() {
   let log;

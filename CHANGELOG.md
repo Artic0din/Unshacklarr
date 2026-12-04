@@ -10,6 +10,8 @@ Every change worth knowing, newest first. The format follows
 
 - **cryptography 51.0.0.** Its wheels carry OpenSSL 4.1.1, which includes the December 2026 security fixes.
   The app uses cryptography for push notifications and offsite backups.
+- **Error messages drop the query of every web address.** A signed media link such as `seg.mp4?hdnea=…` reached the
+  run history, the inbox and notifications. Sign-in and device approval links keep theirs.
 - **Signing in through a reverse proxy is changed with the password only.** A session alone could turn it on for any
   address, and that access would have outlived a new password.
 - **Wrong passwords are counted per IPv6 network (/64).** A client could get a fresh limit with each address of its
@@ -119,7 +121,7 @@ Every change worth knowing, newest first. The format follows
 - Fewer things ask for attention. The Settings sections no longer carry a "New" badge, the version no longer counts new options, and Activity hides a history filter with nothing under it, keeping All and the one you picked.
 - Less stands between you and the content. On a phone, the Series filters sit in one row that scrolls sideways under the search, and each choice above them takes one line. The Schedule puts Reload beside the sync line and Week/Month beside its filter. In Activity, the five shortcuts sit in two columns, so the history starts higher on every screen.
 - **Success has its own green, apart from the teal accent.** Healthy status dots, "Downloaded" notifications, valid cookie pills, a working CDM and finished job steps no longer share the teal that marks what is selected or being downloaded. (#280)
-- Buttons, dropdowns, search boxes and filters share two heights everywhere (36px in toolbars and forms, 30px in rows and cards), dropdowns look the same in Safari, plain buttons have a visible edge, cards and rows that need attention are framed in their colour instead of a bar on the left, Settings uses the whole width, Interface and Region cards sit side by side with a Language dropdown, the Services table reads Service, Sign-in methods, Sign-in, Cookies, Used by, Actions with each cookie file on one line and Add only when there is none, notifications are two-line rows, and the job bar at the bottom of Activity is readable in the light look.
+- Buttons, dropdowns, search boxes and filters share two heights everywhere (36px in toolbars and forms, 30px in rows and cards), dropdowns look the same in Safari, plain buttons have a visible edge, cards and rows that need attention are framed in their colour instead of a bar on the left, Settings uses the whole width, Interface and Region cards sit side by side with a Language dropdown, the Services table reads Service, Sign-in methods, Sign-in, Cookies, Used by, Actions with each cookie file on one line, notifications are two-line rows, and the job bar at the bottom of Activity is readable in the light look.
 - The page takes the Molt look: warm neutrals with one teal for the main action, shared shadows and spacing, one badge style whose colour says what it means, and a light theme; Settings › Interface › Appearance picks System, Light or Dark for this browser.
 - Services are named, not coded (RMC BFM Play, not RMCBFM), a series is "Downloading" or "Not downloading" everywhere, every sign-in says "Sign in", two-click confirmations name what they delete and stay until you leave the button, and counts such as "1 episode" and "2 episodes" are whole texts a translation can phrase its own way.
 - Press feedback on buttons, tabs and pills, hover colours only where a pointer can hover, a plain wizard (the normal Next button, a solid panel, no overshoot), tick, chevron and arrow icons drawn as icons instead of text glyphs, language names without flags, and reduced motion keeps short opacity cross-fades.
@@ -159,6 +161,20 @@ Every change worth knowing, newest first. The format follows
 
 ### Fixed
 
+- Searched and listed with the profile and proxy settings under `dl:` in `unshackle.yaml`, as downloads do, so the Episodes tab, programme searches and the daily service check no longer call a title or service unavailable that downloads reach. (#326)
+- Kept Settings › Services & Devices and Connections still while they load. The Services and Devices lists and Unshackle's status hold their place with grey rows under their loading line, the TMDB key's help and each subsection's address are there from the start, and on a phone a subsection's state has a row of its own, so nothing under them jumps when the answers come. (#390)
+- **An episode queued in two Sonarr instances under the same episode id has a queued card in each.** Activity listed
+  and counted only one, so the other could not be cancelled, and stopping one job or queuing the episode again could
+  take the other's card. Each card can now be cancelled on its own, from Activity or the API, before and after a
+  restart. The main Sonarr's queued cards keep the id `waiting-<episodeId>`. (#387)
+- **A Sonarr that answers with an error is no longer called unreachable.** A refused API key, an error status such as
+  403 or 500, a missing `/api/v5` or a reply that is not JSON now says Sonarr refused or failed the request: in its
+  health, the connection test, Sonarr requests, the header light (Failing), Settings and the down notification. A
+  connection failure or a timeout still says Sonarr can't be reached. (#338)
+- **The diagnostic hides every secret that run history hides.** Short `Authorization`, `X-Api-Key`, `X-Secret-Key` and `Api-Key` header values, cookies, and named secret queries such as `?token=` on an address without `https://` could show in the diagnostic file. It now applies the same header and query rules as run history, on top of its own. (#336)
+- Kept keyboard focus on the same checkbox or button when Activity's Languages and Upgrades lists refresh, instead of dropping it to the page.
+- **Test this series no longer shows an episode as on the service under another episode's name.** An episode whose number, or a part of it, belongs to another episode by its title or a map is shown as not on the service. (#343)
+- Kept Add in a service's Cookies after its first cookie file, so a file for another profile can be added. Adding refuses a profile that already has a file. Replace still overwrites its own file.
 - **Download jobs kept their episode order across restarts.**
   Activity kept completed episodes and let users retry failed or stopped downloads.
   Paused jobs stayed paused across restarts.
@@ -168,8 +184,10 @@ Every change worth knowing, newest first. The format follows
   The first startup picked up legacy jobs queued after an empty staging run.
   Choosing to download the whole episode kept the requested audio language, including after a restart.
   A job stayed paused when Unshackle could not confirm that its download stopped. (#416)
+- Read "Part II" and "Pt II" in episode titles as part 2, so they no longer fit part 1 and two-part episodes find their own Sonarr episode. (#331)
 - Rejected malformed, all-expired, and anti-bot-only cookie imports before modifying saved cookie files, reporting the broken Netscape line number without exposing cookie values.
 - Sent the local Unshackle server's secret key with its startup health check, so local mode starts against Unshackle 7 instead of giving up after 90 s.
+- Stopped background work from starting the local Unshackle server again after DownStream shuts down, which left it running with nothing to stop it. (#341)
 - Retried a download with the season map of the attempt it repeats, so a retry no longer asks the service for the wrong season.
 - Took an episode out of one job's queue only, so a download of it on its own is no longer skipped.
 - Kept the upgrade and pre-release checks' bookkeeping when one service fails, so the same notification is not sent every round.
@@ -192,6 +210,7 @@ Every change worth knowing, newest first. The format follows
 - Restored 44 px input heights on touch in the Series drawer settings.
 - Made Escape dismiss a tooltip without also closing the Series drawer or Inbox.
 - Restored translations for the device picker and other short labels that name a service.
+- Translated Inbox notifications in full: what happened, every line of the message (long paths and links included) and a job's grouped episodes no longer stay in English. (#391)
 - Restored the Activity view from browser history even when the same jump opened or closed the Inbox.
 - Stopped browser Back and Forward from focusing a Settings row when arriving from another tab.
 - Kept same-number episodes from different series in Catch up history, including in search and Failed.

@@ -62,6 +62,7 @@
  "Again:": "Otra vez:",
  "Aired": "Emitido",
  "Aired {0}, still not on {1}{2}.": "Emitido {0}, aún no está en {1}{2}.",
+ "still not on {0}{1}.": "aún no está en {0}{1}.",
  "All": "Todas",
  "All services": "Todos los servicios",
  "All services ({0})": "Todos los servicios ({0})",
@@ -484,6 +485,7 @@
  "Pick a device": "Elegir un dispositivo",
  "Pick a download on the left to see where it stands.": "Elige una descarga a la izquierda para ver su estado.",
  "Pick a file or paste the cookies.": "Elige un archivo o pega las cookies.",
+ "This profile already has a cookie file. Pick another name, or use Replace on that file.": "Este perfil ya tiene un archivo de cookies. Elige otro nombre o usa Reemplazar en ese archivo.",
  "Pick a service and its URL first": "Primero elige un servicio y su URL",
  "Pick a service and its URL first.": "Primero elige un servicio y su URL.",
  "Pick a service and the series URL first, then save.": "Primero elige un servicio y la URL de la serie, y luego guarda.",
@@ -613,7 +615,6 @@
  "Sonarr is not set up": "Sonarr no está configurado",
  "Sonarr lists no episode for this series.": "Sonarr no tiene ningún episodio de esta serie.",
  "Sonarr numbers it {0}: this series' Numbering settings map it there": "Sonarr lo numera {0}: los ajustes de Numeración de esta serie lo sitúan ahí",
- "Sonarr refused the API key": "Sonarr rechazó la clave de API",
  "Sonarr season {0} as {1}": "temporada {0} de Sonarr como {1}",
  "Sonarr sees no video file in {0}": "Sonarr no ve ningún archivo de vídeo en {0}",
  "Sonarr sees {0}: {1}": "Sonarr ve {0}: {1}",
@@ -2447,5 +2448,12 @@
  "the next episode comes 0 to 600 minutes later": "el siguiente episodio llega de 0 a 600 minutos después",
  "the next episode comes a whole number of minutes later": "el siguiente episodio llega un número entero de minutos después",
  "Not monitored in {0}": "No monitorizada en {0}",
- "Nothing downloads by itself: monitor it there.": "Nada se descarga solo: monitorízala allí."
+ "Nothing downloads by itself: monitor it there.": "Nada se descarga solo: monitorízala allí.",
+ "Enter a profile name.": "Introduce un nombre de perfil.",
+ "{0} refused the API key. Copy it again from Sonarr's Settings › General, then try again.": "{0} rechazó la clave de API. Cópiala de nuevo desde Settings › General de Sonarr e inténtalo de nuevo.",
+ "{0} answered with an error. Check its address and Sonarr's log, then try again. ({1})": "{0} respondió con un error. Comprueba su dirección y el registro de Sonarr, e inténtalo de nuevo. ({1})",
+ "Sonarr returned an unexpected JSON reply": "Sonarr devolvió una respuesta JSON inesperada",
+ "{0} answers with errors": "{0} responde con errores",
+ "Not connected": "No conectado",
+ "{0}: failing": "{0}: con fallos"
 }

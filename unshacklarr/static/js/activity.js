@@ -6,7 +6,8 @@ const OUTCOME = { running: "Running", downloaded: "Downloaded", failed: "Failed"
 const outcomeOf = (c) => c.outcome === "unavailable" && c.notOn ? trWith("Not on {0}", c.notOn) : OUTCOME[c.outcome] || c.outcome;
 const KIND = { auto: "automatic sync", burst: "release time", manual: "started by hand", retry: "retried by hand", upgrade: "better language" };
 let term = null, termFit = null, termSocket = null, termFor = null, runsShown = 50, runsTimer = null;
-let runCards = [], picked_run = null, conFilter = "all";
+let runCards = [], picked_run = null, conFilter = "all", runsLoaded = false;
+const cancellingIds = new Set();  // waiting-* ids with a cancel POST in flight: refreshes keep their optimistic state
 let landOnLive = false;  // the menu's Activity was clicked: the next list shows what runs
 const speedLog = {};  // run id -> [[time, progress]], for the time left
 
@@ -59,7 +60,12 @@ async function openActivity() {
   // an answer made before a live message can land after it: the bar must not step back (a card the feed drew since
   // the request began, further on in the same step, stays; an answer further on than that message is newer)
   const drawn = new Map(runCards.map((c) => [c.id, c]));
-  runCards = cards.map((c) => { const was = drawn.get(c.id); return isLive(c) && was?.liveAt >= asked && further(was, c) ? was : c; });
+  runCards = cards.map((c) => {
+    const was = drawn.get(c.id);
+    if (was && typeof cancellingIds !== "undefined" && cancellingIds.has(c.id)) return was;
+    return isLive(c) && was?.liveAt >= asked && further(was, c) ? was : c;
+  });
+  runsLoaded = true;
   forgetGoneRuns();
   clearTimeout(runsTimer);
   renderConsole();
@@ -224,6 +230,10 @@ function drawConsole(liveOnly) {  // liveOnly: a tick of the live feed, the same
     recordActivityDetail(picked_run);
   }
   landOnLive = false;
+  // A queued card removed or promoted after /api/runs has loaded no longer has a waiting-* row to show.
+  if (typeof runsLoaded !== "undefined" && runsLoaded && picked_run?.startsWith("waiting-") && !runCards.some((c) => c.id === picked_run)) {
+    dropWaitingDetail(picked_run);
+  }
   // On a wide screen, something is always shown: what runs first, else the latest download.
   if (!picked_run && innerWidth > 700) picked_run = itemKey(liveItems[0] || jobsOf(runCards)[0]) || null;
   if (markPicked(picked_run) !== "downloads") return;
@@ -303,10 +313,12 @@ function jobState(j) {
 function jobRow(j) {
   const first = j.cards[0], st = jobState(j), key = `job:${j.job}`;
   const series = new Set(j.cards.map((c) => c.series)).size > 1 ? "Several series" : first.series;
+  const instances = [...new Set(j.cards.map((c) => c.instance).filter(Boolean))];
+  const instanceLabel = instances.length === 1 ? instances[0] : "";
   return el("button", { className: "crow job" + (key === picked_run ? " sel" : "") + hovering(`row:${key}`), ariaCurrent: String(key === picked_run), dataset: { hk: `row:${key}`, fk: `row:${key}` }, onclick: () => pickRun(key) },
     thumb(`row:${key}`, posterOf(first)),
     el("span", {}, el("b", {}, el("span", { textContent: series }), el("em", { textContent: `${j.cards.length} episodes` })),
-      el("small", { textContent: (st.live ? st.words : [...st.words, ...jobTotals(j)]).join(" · ") }),
+      el("small", { textContent: [instanceLabel, ...(st.live ? st.words : [...st.words, ...jobTotals(j)])].filter(Boolean).join(" · ") }),
       ...(st.live ? [el("span", { className: st.running ? "bar" : "bar idle" }, el("i", { style: `width:${st.progress}%`, dataset: { k: `row:${key}` } }))] : [])),
     st.live ? pulse()
       : el("span", { className: `chip o-${st.n.failed ? "failed" : st.n.stopped && !st.n.done ? "stopped" : "downloaded"}`,
@@ -425,10 +437,12 @@ function renderJob(j) {
     !st.live ? el("button", { className: "btn small danger", textContent: "Delete the job", dataset: { focusKey: `delete:${j.job}`, fk: "delete" }, title: "Removes every episode of this job from the history",
       onclick: (e) => deleteJob(j, e.target) }) : ""].filter(Boolean);
   $("#cd-foot").replaceChildren(...acts.map((b) => { const copy = b.cloneNode(true); copy.onclick = b.onclick; return copy; }));
+  const jobInstances = [...new Set(j.cards.map((c) => c.instance).filter(Boolean))];
+  const jobVia = jobInstances.length === 1 ? `${svcName(first.service)} · ${jobInstances[0]}` : svcName(first.service);
   const head = el("div", { className: "cd-head" }, thumb("detail", posterOf(first)),
     el("div", {}, el("h2", { textContent: title }),
-      el("small", { className: "line1", textContent: `${svcName(first.service)} · ${KIND[first.kind] || first.kind} · started ${day(started)} ${started.toLocaleTimeString(LOCALE)}` }),
-      el("small", { className: "line2" }, el("b", { textContent: svcName(first.service) }), `${KIND[first.kind] || first.kind} · ${day(started)} ${time(started)}`)),
+      el("small", { className: "line1", textContent: `${jobVia} · ${KIND[first.kind] || first.kind} · started ${day(started)} ${started.toLocaleTimeString(LOCALE)}` }),
+      el("small", { className: "line2" }, el("b", { textContent: jobVia }), `${KIND[first.kind] || first.kind} · ${day(started)} ${time(started)}`)),
     el("div", { className: "act" }, ...acts));
   // each count shows or hides its episodes: a job of 200 episodes, its failed ones alone in sight
   const counts = el("div", { className: "job-counts" }, ...(st.paused ? [el("span", { className: "paused" }, icon("pause", "inl"), "Paused: the next episode waits")] : []), ...[["done", "Done", "ok"], ["downloading", "Downloading", "now"], ["finishing", "Finishing", "now"],
@@ -448,7 +462,8 @@ function renderJob(j) {
     // redrawn each second rebuilt 200 cards and froze the page
     const still = !openCards.has(c.id) && (c.waiting || !isLive(c));
     const failure = failures.get(c.id), cause = failure ? (groupFailures ? "" : failure.label) : c.cause;
-    const sig = still && JSON.stringify([c.outcome, c.ended, cause, c.size, c.waiting, c.paused]);
+    const cancelling = typeof cancellingIds !== "undefined" && cancellingIds.has(c.id);
+    const sig = still && JSON.stringify([c.outcome, c.ended, cause, c.size, c.waiting, c.paused, c.instance || "", cancelling]);
     const kept = still && jobCards.get(c.id);
     if (kept && kept.sig === sig) return kept.li;
     const li = jobCard(c, cause);
@@ -474,16 +489,19 @@ function renderJob(j) {
       else { openCards.add(c.id); justOpened = c.id; if (isDownloading(c)) following = c.id; }
       renderConsole(); justOpened = null;
     };
+    const cancelling = typeof cancellingIds !== "undefined" && cancellingIds.has(c.id);
     if (c.outcome === "cancelled") return el("li", { className: "jcard cancelled" },  // never started: kept in sight, struck
       el("div", { className: "jhead" }, el("b", { className: "ep", textContent: c.sxxeyy }),
-        el("div", { className: "mid" }, el("small", { textContent: `Cancelled ${time(new Date(c.ended))}` })),
+        el("div", { className: "mid" }, el("small", { textContent: [c.instance, `Cancelled ${time(new Date(c.ended))}`].filter(Boolean).join(" · ") })),
         el("span", { className: "jstate", textContent: "Cancelled" }),
-        el("button", { type: "button", className: "jx again", dataset: { fk: `again:${c.id}` }, title: "Queue it again", ariaLabel: `Queue ${c.sxxeyy} again`, onclick: () => requeue(c) }, "↺")));
+        ...(cancelling ? [] : [el("button", { type: "button", className: "jx again", dataset: { fk: `again:${c.id}` }, title: "Queue it again", ariaLabel: `Queue ${c.sxxeyy} again`, onclick: () => requeue(c) }, "↺")])));
     if (c.waiting) return el("li", { className: "jcard queued" },  // not started: nothing to unfold, but it can be cancelled
       el("div", { className: "jhead" }, el("b", { className: "ep", textContent: c.sxxeyy }),
-        el("div", { className: "mid" }, el("div", { className: "steps mini", ariaHidden: "true" }, ...stepStates(c).filter((x) => x !== "skip").map(() => el("span")))),
+        el("div", { className: "mid" },
+          el("div", { className: "steps mini", ariaHidden: "true" }, ...stepStates(c).filter((x) => x !== "skip").map(() => el("span"))),
+          ...(c.instance ? [el("small", { textContent: c.instance })] : [])),
         el("span", { className: "jstate", textContent: "Queued" }),
-        el("button", { type: "button", className: "jx", dataset: { fk: `cancel:${c.id}` }, title: "Cancel", ariaLabel: `Cancel ${c.sxxeyy}`,
+        el("button", { type: "button", className: "jx", dataset: { fk: `cancel:${c.id}` }, title: "Cancel", ariaLabel: c.instance ? `Cancel ${c.sxxeyy} (${c.instance})` : `Cancel ${c.sxxeyy}`,
           onclick: () => unqueue(c) }, icon("x"))));
     return el("li", { className: `jcard ${tone}${open ? " open" : ""}${hovering(`card:${c.id}`)}`, dataset: { hk: `card:${c.id}` } },
       el("div", { className: "jrow" }, el("button", { type: "button", className: "jhead", ariaExpanded: String(open), dataset: { fk: `card:${c.id}` }, onclick: fold },
@@ -556,11 +574,12 @@ function jobDone(j, st) {
 function listRow(c) {
   const started = new Date(c.started);
   const asking = isLive(c) && c.prompt;  // it waits for the person, not for the service: no pulse, no bar
+  const via = c.instance ? `${svcName(c.service)} · ${c.instance}` : svcName(c.service);
   const sub = isLive(c)
-    ? (asking ? svcName(c.service) : c.waiting ? `${svcName(c.service)} · in the queue`
-      : isQueued(c) ? `${svcName(c.service)} · waiting for a slot` : `${svcName(c.service)} · ${afterTracks(c) || speedOf(c) || c.step}`)
-    : c.outcome === "unavailable" && c.checks > 1 ? `${svcName(c.service)} · checked ${c.checks} times, last ${day(started)} ${time(started)}`
-    : `${day(started)} ${time(started)}${c.ended ? ` · ${duration(new Date(c.ended) - started)}` : ""}`;
+    ? (asking ? via : c.waiting ? `${via} · in the queue`
+      : isQueued(c) ? `${via} · waiting for a slot` : `${via} · ${afterTracks(c) || speedOf(c) || c.step}`)
+    : c.outcome === "unavailable" && c.checks > 1 ? `${via} · checked ${c.checks} times, last ${day(started)} ${time(started)}`
+    : `${c.instance ? `${c.instance} · ` : ""}${day(started)} ${time(started)}${c.ended ? ` · ${duration(new Date(c.ended) - started)}` : ""}`;
   const side = asking ? el("span", { className: "chip ask", textContent: "Waiting for your answer" })
     : isLive(c) ? (isQueued(c) ? el("span", { className: "chip", textContent: "Queued" }) : pulse())
     : el("span", { className: `chip o-${c.outcome}`, textContent: outcomeOf(c) });
@@ -679,7 +698,7 @@ function sonarrPicker(picked, pick) {
   if (!others.length) return null;
   return el("div", { className: "ax-seg", role: "group", ariaLabel: "Which Sonarr" },
     ...["", ...others.map((i) => i.name)].map((n) => el("button", { type: "button", textContent: n || mainSonarr(),
-      ariaPressed: String(picked === n), onclick: () => pick(n) })));
+      dataset: { fk: `sonarr:${n}` }, ariaPressed: String(picked === n), onclick: () => pick(n) })));
 }
 function unsetNote(name) {
   const inst = (S.config.settings.sonarrs || []).find((i) => i.name === name);
@@ -793,9 +812,9 @@ async function showUpgrades(fresh = true) {
     showUpgrades();
   };
   // a stopped check ends the batch it is asking (up to 10 episodes of a series): said, so Stop is seen to work
-  const check = el("button", { className: "btn" + (scan.running ? " danger" : ""), disabled: !!scan.stopping,
+  const check = el("button", { className: "btn" + (scan.running ? " danger" : ""), disabled: !!scan.stopping, dataset: { fk: "check" },
     textContent: scan.stopping ? "Stopping after this batch…" : scan.running ? "Stop the check" : r.checked ? "Check again" : "Check now", onclick: (e) => checkUp(e.target) });
-  const go = el("button", { className: "btn primary", hidden: !picked.length || scan.running,
+  const go = el("button", { className: "btn primary", hidden: !picked.length || scan.running, dataset: { fk: "go" },
     textContent: picked.length === 1 ? "Replace it" : `Replace the ${picked.length} selected`, onclick: async (e) => {
       e.target.disabled = true;
       try {
@@ -807,7 +826,7 @@ async function showUpgrades(fresh = true) {
     } });
   const state = scan.running ? `Checking ${scan.done} of ${scan.total}${scan.sonarr ? ` in ${scan.sonarr}` : ""}${scan.series ? ` · ${scan.series}` : ""}…`
     : r.checked ? `Checked ${ago(r.checked)}${r.stopped ? ", stopped before the end" : ""}${scan.errors ? ` · ${scan.errors} could not be asked` : ""}` : "Not checked yet.";
-  const selAll = el("button", { className: "btn", hidden: !free.length || scan.running,
+  const selAll = el("button", { className: "btn", hidden: !free.length || scan.running, dataset: { fk: "all" },
     textContent: picked.length === free.length ? "Select none" : "Select all",
     onclick: () => { if (picked.length === free.length) upgradePick.clear(); else free.forEach((i) => upgradePick.add(i.episodeId)); showUpgrades(false); } });
   const bySeries = new Map();
@@ -816,17 +835,19 @@ async function showUpgrades(fresh = true) {
   const liveBy = new Map(runCards.filter((c) => isLive(c) && (c.instance || "") === sonarr).map((c) => [`${c.tvdbId}|${c.sxxeyy}`, c]));
   const liveOf = (it) => liveBy.get(`${it.tvdbId}|${it.sxxeyy}`);  // one lookup per row, not a scan of every card
   const stateOf = (c) => !c ? "" : c.waiting || isQueued(c) ? "Queued" : FIN[c.step] || `Downloading ${Math.round(Number(c.live?.progress) || 0)}%`;
+  const fk = (kind, id) => `${kind}:${JSON.stringify(sonarr)}:${id}`;
   const rows = [...bySeries].map(([k, eps]) => {
     const poster = posterSrc(S.series.find((x) => x.tvdbId === eps[0].tvdbId)?.poster, eps[0].series);
     const ids = eps.filter((i) => !i.running).map((i) => i.episodeId), n = ids.filter((id) => upgradePick.has(id)).length;
     const all = el("input", { type: "checkbox", checked: ids.length > 0 && n === ids.length, indeterminate: n > 0 && n < ids.length, disabled: !ids.length,
-      ariaLabel: `Select every ${eps[0].series} episode`,
+      ariaLabel: `Select every ${eps[0].series} episode`, dataset: { fk: fk("all", k) },
       onclick: (e) => e.stopPropagation(),
       onchange: (e) => { ids.forEach((id) => (e.target.checked ? upgradePick.add(id) : upgradePick.delete(id))); showUpgrades(false); } });
     const busy = eps.filter((i) => i.running), queued = busy.filter((i) => { const c = liveOf(i); return !c || c.waiting || isQueued(c); }).length;
     const busyText = [busy.length - queued && `${busy.length - queued} downloading`, queued && `${queued} queued`].filter(Boolean).join(", ");
     const list = eps.map((it) => {
       const box = el("input", { type: "checkbox", checked: upgradePick.has(it.episodeId), disabled: it.running, ariaLabel: `Replace ${it.series} ${it.sxxeyy}`,
+        dataset: { fk: fk("ep", it.episodeId) },
         onchange: (e) => { if (e.target.checked) upgradePick.add(it.episodeId); else upgradePick.delete(it.episodeId); showUpgrades(false); } });
       return el("label", { className: "left-row up-row up-ep" }, box,
         el("div", {}, el("b", { textContent: it.sxxeyy }),
@@ -834,23 +855,23 @@ async function showUpgrades(fresh = true) {
           ...(it.running ? [el("small", { className: "left-hand up-live", textContent: `↓ ${stateOf(liveOf(it)) || "Being replaced now"}` })] : [])));
     });
     const card = el("details", { className: "up-card", open: upgradeOpen.has(k), ontoggle: (e) => { if (e.target.open) upgradeOpen.add(k); else upgradeOpen.delete(k); } },
-      el("summary", { className: "left-row up-row" }, all, thumb(`up:${eps[0].tvdbId}`, poster),  // the same image every 3 s
+      el("summary", { className: "left-row up-row", dataset: { fk: fk("series", k) } }, all, thumb(`up:${eps[0].tvdbId}`, poster),  // the same image every 3 s
         el("div", {}, el("b", { textContent: eps[0].series }),
           el("small", { textContent: [eps.length === 1 ? "1 episode" : `${eps.length} episodes`, n && `${n} selected`, busyText,
             r.seriesChecked?.[eps[0].tvdbId] && `checked ${ago(r.seriesChecked[eps[0].tvdbId])}`].filter(Boolean).join(" · ") }),
           ...(busy.length ? [el("small", { className: "left-hand up-live", textContent: "↓ Replacing" })] : [])),
-        el("button", { type: "button", className: "btn small", textContent: "Check", hidden: scan.running,
+        el("button", { type: "button", className: "btn small", textContent: "Check", hidden: scan.running, dataset: { fk: fk("check", k) },
           title: `Ask the service again about ${eps[0].series}`,
           onclick: (e) => { e.preventDefault(); e.stopPropagation(); checkUp(e.target, [eps[0].tvdbId]); } })),
       ...list);
     return card;
   });
-  $("#cd-main").replaceChildren(el("div", { style: "display:grid;gap:14px" },
+  keepFocus($("#cd-main"), () => $("#cd-main").replaceChildren(el("div", { style: "display:grid;gap:14px" },
     el("div", { className: "cd-head" }, el("div", {}, el("h2", { textContent: "Upgrades" }),
       el("small", { textContent: "Your quality ladder decides which files can be upgraded. Checks run in batches of up to 10 episodes per series. Results are kept for the time set in Settings › Quality & Upgrades › Upgrades. Replacing a file can improve it even when Sonarr ranks both versions the same (for example, 1080p H.264 and H.265)." }))),
     ...[sonarrPicker(sonarr, (n) => { upgradeSonarr = n; upgradePick.clear(); upgradeOpen.clear(); showUpgrades(); }), unsetNote(sonarr)].filter(Boolean),
     el("div", { className: "miss-bar" }, el("span", { className: "muted", textContent: state }), el("span", { className: "up-acts" }, selAll, check, go)),
-    ...(rows.length ? [el("div", {}, ...rows)] : scan.running || r.checked ? [el("p", { className: "muted", textContent: scan.running ? "Nothing better found yet." : "Nothing better on the services: every file is already on the best step they have." })] : [])));
+    ...(rows.length ? [el("div", {}, ...rows)] : scan.running || r.checked ? [el("p", { className: "muted", textContent: scan.running ? "Nothing better found yet." : "Nothing better on the services: every file is already on the best step they have." })] : []))));
   // asked again every 3 s while something runs, but not while Activity or the tab is out of sight
   const tick = () => { if (picked_run !== "upgrades") return; if (document.hidden || $("#tab-log").hidden) upgradeTimer = setTimeout(tick, 3000); else showUpgrades(); };
   if (scan.running || r.items.some((i) => i.running)) upgradeTimer = setTimeout(tick, 3000);
@@ -877,7 +898,7 @@ async function showLanguages(fresh = true) {
   if (picked_run !== "languages") return;
   const scan = r.scan;
   const check = el("button", { className: "btn" + (scan.running ? " danger" : ""), textContent: scan.running ? "Stop the check" : r.checked ? "Check again" : "Check now",
-    onclick: async (e) => {
+    dataset: { fk: "check" }, onclick: async (e) => {
       e.target.disabled = true;
       try { await api(scan.running ? "/api/languages/stop" : "/api/languages/check", { method: "POST", body: "{}" }); } catch (err) { toast(err.message, true); }
       showLanguages();
@@ -888,7 +909,7 @@ async function showLanguages(fresh = true) {
   const section = (lacks, title, help, act) => {
     const items = group(lacks), free = items.filter((i) => !i.waiting), picked = free.filter((i) => langPick.has(i.episodeId));
     if (!items.length) return [];
-    const go = el("button", { className: "btn primary small", hidden: !picked.length, textContent: act(picked.length), onclick: async (e) => {
+    const go = el("button", { className: "btn primary small", hidden: !picked.length, textContent: act(picked.length), dataset: { fk: `go:${lacks}` }, onclick: async (e) => {
       e.target.disabled = true;
       const ids = picked.map((i) => i.episodeId);
       try {
@@ -900,9 +921,9 @@ async function showLanguages(fresh = true) {
       } catch (err) { e.target.disabled = false; toast(err.message, true); }
     } });
     const all = el("button", { className: "btn small", hidden: !free.length, textContent: picked.length === free.length ? "Select none" : "Select all",
-      onclick: () => { if (picked.length === free.length) free.forEach((i) => langPick.delete(i.episodeId)); else free.forEach((i) => langPick.add(i.episodeId)); showLanguages(false); } });
+      dataset: { fk: `all:${lacks}` }, onclick: () => { if (picked.length === free.length) free.forEach((i) => langPick.delete(i.episodeId)); else free.forEach((i) => langPick.add(i.episodeId)); showLanguages(false); } });
     const rows = items.map((it) => el("label", { className: "left-row up-row" },
-      el("input", { type: "checkbox", checked: langPick.has(it.episodeId), disabled: it.waiting, ariaLabel: `${it.series} ${it.sxxeyy}`,
+      el("input", { type: "checkbox", checked: langPick.has(it.episodeId), disabled: it.waiting, ariaLabel: `${it.series} ${it.sxxeyy}`, dataset: { fk: `ep:${it.episodeId}` },
         onchange: (e) => { if (e.target.checked) langPick.add(it.episodeId); else langPick.delete(it.episodeId); showLanguages(false); } }),
       thumb(`lang:${it.episodeId}`, S.series.find((x) => x.tvdbId === it.tvdbId)?.poster || ""),  // one image per row
       el("div", {}, el("b", { textContent: `${it.series} ${it.sxxeyy}` }),
@@ -917,11 +938,11 @@ async function showLanguages(fresh = true) {
     ...section("accepted", "Without an accepted audio", "None of the series' accepted audio languages: download the episode again from its service.",
       (n) => (n === 1 ? "Download it again" : `Download the ${n} again`)),
   ];
-  $("#cd-main").replaceChildren(el("div", { style: "display:grid;gap:14px" },
+  keepFocus($("#cd-main"), () => $("#cd-main").replaceChildren(el("div", { style: "display:grid;gap:14px" },
     el("div", { className: "cd-head" }, el("div", {}, el("h2", { textContent: "Languages" }),
       el("small", { className: "line1", textContent: "Your files without your audio languages, read from Sonarr 5's own tracks: no file is opened, and nothing is downloaded until you choose. Only the series set up here are checked, against their accepted and preferred audio languages." }))),
     el("div", { className: "miss-bar" }, el("span", { className: "muted", textContent: state }), el("span", { className: "up-acts" }, check)),
-    ...(parts.length ? parts : [el("p", { className: "muted", textContent: scan.running ? "Nothing found yet." : r.checked ? "Every file has your audio languages." : "Check now reads each series' files from Sonarr." })])));
+    ...(parts.length ? parts : [el("p", { className: "muted", textContent: scan.running ? "Nothing found yet." : r.checked ? "Every file has your audio languages." : "Check now reads each series' files from Sonarr." })]))));
   const tick = () => { if (picked_run !== "languages") return; if (document.hidden || $("#tab-log").hidden) langTimer = setTimeout(tick, 3000); else showLanguages(); };
   if (scan.running) langTimer = setTimeout(tick, 3000);
 }
@@ -975,6 +996,19 @@ $("#con-downloads").onclick = (e) => {
   $("#con").classList.remove("open"); picked_run = null; renderConsole();
 };
 $("#cd-back").onclick = () => history.state?.activity ? history.back() : closeActivityDetail();
+function dropWaitingDetail(id, active = false) {
+  picked_run = null;
+  if (typeof runBackKey !== "undefined") runBackKey = null;
+  if (typeof $ === "function") $("#con")?.classList.remove("open");
+  if (typeof activityDetail !== "undefined" && activityDetail?.id === id) activityDetail = null;
+  if (typeof history !== "undefined" && history.state?.activity?.id === id) {
+    const next = { ...history.state };
+    delete next.activity;
+    const canPop = !history.state?.inbox && (active || typeof activityIsVisible !== "function" || activityIsVisible());
+    history.replaceState?.(next, "");
+    if (canPop) history.back?.();
+  }
+}
 function closeActivityDetail(restoreFocus = true) {
   landOnLive = false;
   activityDetail = null;
@@ -1034,10 +1068,11 @@ function renderDetail(c) {
   const started = new Date(c.started);
   const acts = [series ? el("button", { className: "btn small", textContent: "Open series", dataset: { fk: "open" }, onclick: () => openDrawer(series) }) : "", ...runActs(c)].filter(Boolean);
   const onService = c.serviceEpisode && c.serviceEpisode !== c.sxxeyy ? `, as ${c.serviceEpisode}` : "";
+  const via = c.instance ? `${svcName(c.service)}${onService} · ${c.instance}` : `${svcName(c.service)}${onService}`;
   const head = el("div", { className: "cd-head" }, thumb("detail", posterOf(c)),
     el("div", {}, el("h2", { textContent: `${c.series} ${c.sxxeyy}` }),
-      el("small", { className: "line1", textContent: `${svcName(c.service)}${onService} · ${KIND[c.kind] || c.kind} · started ${day(started)} ${started.toLocaleTimeString(LOCALE)}` }),
-      el("small", { className: "line2" }, el("b", { textContent: `${svcName(c.service)}${onService}` }), `${KIND[c.kind] || c.kind} · ${day(started)} ${time(started)}`)),
+      el("small", { className: "line1", textContent: `${via} · ${KIND[c.kind] || c.kind} · started ${day(started)} ${started.toLocaleTimeString(LOCALE)}` }),
+      el("small", { className: "line2" }, el("b", { textContent: via }), `${KIND[c.kind] || c.kind} · ${day(started)} ${time(started)}`)),
     el("div", { className: "act" }, ...acts));
   const topTitle = `${c.series} ${c.sxxeyy}`;
   $("#cd-top-title").textContent = $("#cd-top-title").title = topTitle;
@@ -1045,9 +1080,10 @@ function renderDetail(c) {
   const parts = [head, ...runBody(c)];
   $("#cd-main").replaceChildren(el("div", { style: "display:grid;gap:18px" }, ...parts));
   glideBars($("#cd-main"));
-  $("#cd-raw").hidden = !!c.waiting;  // not started: no output yet
-  if ($("#cd-raw").open && !c.waiting && termFor !== c.id) streamRun(c);
-  renderDock(c.waiting ? null : dockOf(c));
+  const noRun = !!c.waiting || !!c.id?.startsWith("waiting-");
+  $("#cd-raw").hidden = noRun;  // not started: no output yet
+  if ($("#cd-raw").open && !noRun && termFor !== c.id) streamRun(c);
+  renderDock(noRun ? null : dockOf(c));
 }
 /* The bar at the bottom of a job or a download: the episode going on (or how it ended), the job's actions on a phone
    (its head has them on a wide screen), and the output, opened over the page. Its elements stay from one draw to the
@@ -1130,7 +1166,7 @@ const ACT_ICONS = {
   signin: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>',
 };
 function cardActs(c) {
-  const live = isLive(c), signIn = signInFailed(c);
+  const live = isLive(c), finished = !live && !c.id?.startsWith("waiting-"), signIn = signInFailed(c);
   const act = (kind, label, run, extra = "") => {
     const b = el("button", { type: "button", className: `jact ${extra}`, ariaLabel: label, dataset: { focusKey: `${kind}:${c.id}`, fk: `${label}:${c.id}` }, onclick: (e) => run(c, e.currentTarget) });
     b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ACT_ICONS[kind]}</svg>`;
@@ -1139,12 +1175,12 @@ function cardActs(c) {
   return [
     setupButton(c),
     live && c.job_id ? act("stop", "Stop", stopRun, "danger") : "",
-    !live && c.outcome === "kept" ? act("import", "Import anyway", importKept) : "",
-    !live && c.outcome === "import" ? act("import", "Import", importKept, "primary") : "",
+    finished && c.outcome === "kept" ? act("import", "Import anyway", importKept) : "",
+    finished && c.outcome === "import" ? act("import", "Import", importKept, "primary") : "",
     signIn ? act("signin", "Fix sign-in", fixSignIn, "primary") : "",
-    !live && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? act("retry", "Retry", retryRun, signIn ? "" : "primary") : "",
-    !live && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? act("opts", "Retry with…", (card) => openRetryOptions(card)) : "",
-    !live ? act("delete", "Delete", deleteRun, "danger") : "",
+    finished && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? act("retry", "Retry", retryRun, signIn ? "" : "primary") : "",
+    finished && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? act("opts", "Retry with…", (card) => openRetryOptions(card)) : "",
+    finished ? act("delete", "Delete", deleteRun, "danger") : "",
   ].filter(Boolean);
 }
 /* The service whose sign-in failed the attempt, and on which server (the first schema's single failure too): a retry
@@ -1161,18 +1197,19 @@ function signInAction(c, primary = true) {
 }
 /* What can be done with an attempt: stop it, import it anyway, fix its sign-in, retry it, forget it. */
 function runActs(c) {
-  const live = isLive(c), signIn = signInAction(c);
+  const live = isLive(c), finished = !live && !c.id?.startsWith("waiting-"), signIn = signInAction(c);
   return [
     setupButton(c),
     signIn,
     live && c.job_id ? el("button", { className: "btn small danger", textContent: "Stop", dataset: { fk: "stop" }, onclick: (e) => stopRun(c, e.target) }) : "",
-    !live && (c.outcome === "kept" || c.outcome === "import") ? el("button", { className: `btn small${c.outcome === "import" ? " primary" : ""}`, textContent: c.outcome === "kept" ? "Import anyway" : "Import", dataset: { fk: "import" }, onclick: (e) => importKept(c, e.target) }) : "",
-    !live && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? el("button", { className: `btn small${signIn ? "" : " primary"}`, textContent: "Retry", dataset: { fk: "retry" }, onclick: (e) => retryRun(c, e.target) }) : "",
-    !live && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? el("button", { className: "btn small", textContent: "Retry with…", dataset: { fk: "retry-with" },
+    live && c.waiting && c.episodeId ? el("button", { className: "btn small danger", textContent: "Cancel", dataset: { fk: `cancel:${c.id}` }, onclick: () => unqueue(c) }) : "",
+    finished && (c.outcome === "kept" || c.outcome === "import") ? el("button", { className: `btn small${c.outcome === "import" ? " primary" : ""}`, textContent: c.outcome === "kept" ? "Import anyway" : "Import", dataset: { fk: "import" }, onclick: (e) => importKept(c, e.target) }) : "",
+    finished && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? el("button", { className: `btn small${signIn ? "" : " primary"}`, textContent: "Retry", dataset: { fk: "retry" }, onclick: (e) => retryRun(c, e.target) }) : "",
+    finished && c.episodeId && !["downloaded", "kept", "import"].includes(c.outcome) ? el("button", { className: "btn small", textContent: "Retry with…", dataset: { fk: "retry-with" },
       title: "Retry with other download options, this time only", onclick: () => openRetryOptions(c) }) : "",
-    !live ? el("button", { className: "btn small", textContent: "Save diagnostic", dataset: { fk: "diagnostic" }, title: "A file to attach to a GitHub issue: versions, settings and this attempt's log, without passwords, keys or tokens",
+    finished ? el("button", { className: "btn small", textContent: "Save diagnostic", dataset: { fk: "diagnostic" }, title: "A file to attach to a GitHub issue: versions, settings and this attempt's log, without passwords, keys or tokens",
       onclick: () => downloadDiagnostic(c) }) : "",
-    !live ? el("button", { className: "btn small danger", textContent: "Delete", dataset: { focusKey: `delete:${c.id}`, fk: "delete" }, onclick: (e) => deleteRun(c, e.target) }) : "",
+    finished ? el("button", { className: "btn small danger", textContent: "Delete", dataset: { focusKey: `delete:${c.id}`, fk: "delete" }, onclick: (e) => deleteRun(c, e.target) }) : "",
   ].filter(Boolean);
 }
 async function downloadDiagnostic(c) {
@@ -1334,7 +1371,7 @@ $("#cd-raw").addEventListener("toggle", () => {
   if (!$("#cd-raw").open) return closeSheet();  // its head pressed: down again
   if (picked_run?.startsWith("job:")) { if (termFor !== picked_run) streamJob(picked_run.slice(4)); return; }
   const c = runCards.find((x) => x.id === picked_run);
-  if (c && !c.waiting && termFor !== c.id) streamRun(c);
+  if (c && !c.waiting && !c.id?.startsWith("waiting-") && termFor !== c.id) streamRun(c);
 });
 /* The output's bytes as text, a character cut between two chunks kept for the next. */
 function termFilter() {
@@ -1441,7 +1478,9 @@ function cancelLocally(test) {
 }
 async function requeue(c) {
   const was = c.id;
-  runCards = runCards.map((x) => (x.id === was ? { ...x, id: `waiting-${c.episodeId}`, waiting: true, outcome: "running", ended: null, step: "queued" } : x));
+  // the id its queued card gets (queued_id): another Sonarr's name in hex before the episode
+  const sonarr = [...new TextEncoder().encode(c.instance || "")].map((b) => b.toString(16).padStart(2, "0")).join("");
+  runCards = runCards.map((x) => (x.id === was ? { ...x, id: `waiting-${sonarr ? `${sonarr}-` : ""}${c.episodeId}`, waiting: true, outcome: "running", ended: null, step: "queued" } : x));
   renderConsole();  // queued at once
   try {
     await api(`/api/queue/${c.episodeId}/add`, { method: "POST", body: JSON.stringify({ batch: c.batch, run: was }) });
@@ -1450,13 +1489,18 @@ async function requeue(c) {
   openActivity();
 }
 async function unqueue(c) {
+  if (typeof cancellingIds !== "undefined" && cancellingIds.has(c.id)) return;
+  if (typeof cancellingIds !== "undefined") cancellingIds.add(c.id);
   cancelLocally((x) => x.id === c.id);
   try {
-    await api(`/api/queue/${c.episodeId}/remove`, { method: "POST" });
+    await api(`/api/queue/${c.episodeId}/remove${c.instance ? `?sonarr=${encodeURIComponent(c.instance)}` : ""}`, { method: "POST" });
     toast(`${c.sxxeyy} cancelled`);
   } catch {
     toast(`${c.sxxeyy} had already started: stop it from its card`);
+  } finally {
+    if (typeof cancellingIds !== "undefined") cancellingIds.delete(c.id);
   }
+  if (typeof picked_run !== "undefined" && picked_run === c.id) dropWaitingDetail(c.id, true);
   openActivity();
 }
 async function stopRun(c, button) {

@@ -199,10 +199,10 @@ function renderServices() {
   const cookieCell = (m, prefer) => {
     const checkButtons = () => m.cookiesOnly && m.state !== "anonymous" && !checking(m) ? [prefer(priority.check, el("button", { className: "btn small", textContent: "Check",
       ariaLabel: `Check the cookies for ${svcName(m.service)}`, onclick: () => startServiceAuthentication(m.service, m.backend) }))] : [];
-    const checkCtl = () => {
-      const buttons = checkButtons();
-      return buttons.length ? [el("div", { className: "sv-ctl" }, ...buttons)] : [];
-    };
+    const ctl = (buttons) => buttons.length ? [el("div", { className: "sv-ctl" }, ...buttons)] : [];
+    const checkCtl = () => ctl(checkButtons());
+    const addButton = () => el("button", { className: "btn small", textContent: "Add", ariaLabel: `Add cookies for ${svcName(m.service)}`,
+      onclick: () => openCookieDialog(m.service, "default", true) });
     if (m.backend) return [el("span", { className: "muted", textContent: "—" }), el("small", { textContent: "Managed on that server" }), ...checkCtl()];
     if (!cookies?.folder) return [el("span", { className: "muted", textContent: "—" }), ...checkCtl()];
     if (!m.cookieFiles.length) {
@@ -212,8 +212,7 @@ function renderServices() {
       return [el("div", { className: "sv-file" },
         el("div", { className: "sv-file-top" }, m.missing ? hoverTip(pill, () => [both ? "Downloads will fail unless you add a cookie file, or set its username and password in unshackle.yaml."
           : "Downloads will fail unless you add a cookie file."]) : pill),
-        el("div", { className: "sv-ctl" }, prefer(m.missing ? priority.repair : priority.maintenance, el("button", { className: "btn small", textContent: "Add", ariaLabel: `Add cookies for ${svcName(m.service)}`,
-          onclick: () => openCookieDialog(m.service, "default", true) }))))];
+        el("div", { className: "sv-ctl" }, prefer(m.missing ? priority.repair : priority.maintenance, addButton())))];
     }
     // the check signs in with the profile its series use, not a file picked here: beside the only file, else under them all
     const single = m.cookieFiles.length === 1, working = m.cookieFiles.some((f) => f.st[0] !== "bad");  // a broken file: Replace, not a check bound to fail
@@ -239,7 +238,7 @@ function renderServices() {
         ...(servicesAsked === ask ? [sure] : [el("div", { className: "sv-ctl" }, ...(i === checkOn ? checkButtons() : []),
           prefer(cls === "bad" ? priority.repair : cls === "warn" ? priority.renew : priority.maintenance,
             el("button", { className: "btn small", textContent: "Replace", ariaLabel: `Replace ${file}`, onclick: () => openCookieDialog(m.service, f.profile) })), del)]));
-    }), ...(!single && working ? checkCtl() : [])];
+    }), ...ctl([...(!single && working ? checkButtons() : []), ...(m.cookieless ? [] : [addButton()])])];
   };
 
   // the count, and the series behind it: "Show series" sits with what it shows, not under a column of its own
@@ -273,6 +272,7 @@ function renderServices() {
   const active = document.activeElement;
   const focusedRow = active?.matches?.(".sv-row") && box.contains(active) ? active : null;
   const rowPosition = focusedRow?.getBoundingClientRect();
+  const cdm = $("#cdm-sec"), cdmTop = cdm && typeof scrollY === "number" && scrollY > 0 ? cdm.getBoundingClientRect().top : null;
   const draw = () => box.replaceChildren(...locked, ...(models.length ? [table] : [el("p", { className: "muted", textContent: "No service is known yet. Unshackle lists them once it answers." })]));
   if (focusedRow) keepFocus(box, draw); else draw();
   if (activePromptReused) activePrompt.focus();
@@ -291,6 +291,10 @@ function renderServices() {
   // A refresh can reorder the focused row without changing the user's place in it.
   if (rowPosition && rowPosition.bottom > 0 && rowPosition.top < innerHeight && document.activeElement.id === focusedRow.id) {
     scrollBy({ top: document.activeElement.getBoundingClientRect().top - rowPosition.top });
+  } else if (cdmTop !== null && cdmTop >= 0 && cdmTop < innerHeight) {
+    // Deep-linked to Devices while Services grows above it: keep Devices at the same viewport offset before paint.
+    const shift = cdm.getBoundingClientRect().top - cdmTop;
+    if (shift) scrollBy({ top: shift });
   }
   revealService();
 }
@@ -317,7 +321,7 @@ function revealService() {
   if (settingsJump?.ready && settingsJump.target?.service) applySettingsJump(settingsJump);
 }
 async function loadServices() {
-  if (!servicesDrawn) $("#sv-list").replaceChildren(loading("Checking the services…"));
+  if (!servicesDrawn && !$("#sv-list > .loading")) $("#sv-list").replaceChildren(loading("Checking the services…"));
   const [status, cookies, checks] = await Promise.allSettled([api("/api/status?auth=1"), api("/api/cookies"), api("/api/service-checks")]);
   if (checks.status === "fulfilled") S.serviceChecks = checks.value;
   if (status.status === "fulfilled") renderHealth(status.value);
