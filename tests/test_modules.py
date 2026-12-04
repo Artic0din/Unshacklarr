@@ -3221,3 +3221,14 @@ def test_save_route_state_structured_errors_and_strict_validation(cdm_routes):
     with pytest.raises(cdm.CdmError) as exc:
         cdm.save_route_state(conf, wvds, prds, "MIXED", playready="old", verify_local_magic=True)
     assert exc.value.code == "ambiguous_device"
+
+    (prds / "dirfallback.prd").mkdir()
+    (wvds / "dirfallback.prd").write_bytes(b"PRD\x03\x00")
+    conf.write_text("cdm:\n  default: new\n")
+    saved_fb, _, _ = cdm.save_route_state(conf, wvds, prds, "NF", playready="dirfallback", verify_local_magic=True)
+    assert saved_fb.playready == "dirfallback"
+
+    if hasattr(os, "mkfifo"):
+        fifo = wvds / "pipe_dev.wvd"
+        os.mkfifo(fifo)
+        assert cdm._local_magic_ok(wvds, prds, "Widevine", "pipe_dev") is False

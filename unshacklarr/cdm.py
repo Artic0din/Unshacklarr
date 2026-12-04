@@ -598,15 +598,24 @@ def _local_magic_ok(wvds: Path, prds: Path, kind: str, name: str) -> bool:
     directories = (wvds,) if kind == "Widevine" else (prds, wvds)
     suffix = ".wvd" if kind == "Widevine" else ".prd"
     magic = KINDS[suffix][1]
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NOCTTY", 0)
+    )
     for folder in directories:
         if not folder.is_dir():
             continue
         candidate = folder / f"{name}{suffix}"
-        if candidate.is_symlink():
-            return False
-        if not candidate.exists():
+        try:
+            mode = candidate.lstat().st_mode
+        except OSError:
             continue
+        if stat.S_ISDIR(mode):
+            continue
+        if not stat.S_ISREG(mode):
+            return False
         try:
             fd = os.open(candidate, flags)
             try:
