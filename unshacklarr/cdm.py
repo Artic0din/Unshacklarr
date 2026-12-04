@@ -11,8 +11,10 @@ holds a private key.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import stat
 import threading
 from collections import Counter
 from collections.abc import Sequence
@@ -596,18 +598,26 @@ def _local_magic_ok(wvds: Path, prds: Path, kind: str, name: str) -> bool:
     directories = (wvds,) if kind == "Widevine" else (prds, wvds)
     suffix = ".wvd" if kind == "Widevine" else ".prd"
     magic = KINDS[suffix][1]
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     for folder in directories:
         if not folder.is_dir():
             continue
         candidate = folder / f"{name}{suffix}"
         if candidate.is_symlink():
             return False
-        if candidate.is_file():
+        if not candidate.exists():
+            continue
+        try:
+            fd = os.open(candidate, flags)
             try:
-                with candidate.open("rb") as fh:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return False
+                with os.fdopen(fd, "rb", closefd=False) as fh:
                     return fh.read(len(magic)) == magic
-            except OSError:
-                return False
+            finally:
+                os.close(fd)
+        except OSError:
+            return False
     return False
 
 
@@ -625,6 +635,8 @@ def save_route_state(
         raise CdmError("CDM slots and preferred DRM must be text or null", code="invalid_route")
     if not isinstance(no_cdm, bool):
         raise CdmError("No CDM must be true or false", code="invalid_route")
+    if any(not isinstance(flag, bool) for flag in (allow_remote, reject_ambiguous, verify_local_magic)):
+        raise CdmError("Route validation flags must be true or false", code="invalid_route")
     if widevine is UNSET and playready is UNSET and preferred is None and not no_cdm:
         raise CdmError("Choose a slot, a preferred DRM, or No CDM", code="invalid_route")
     explicit_slots = {drm for drm, raw in (("widevine", widevine), ("playready", playready))
@@ -741,7 +753,7 @@ def _route_value(
         changed = drm in explicit_slots or drm == preferred
         label = "Widevine" if drm == "widevine" else "PlayReady"
         if (changed or not allow_remote or reject_ambiguous or verify_local_magic) and (
-            name == NO_CDM or has_secret(name, known_secrets)
+            name == NO_CDM or name not in kinds or has_secret(name, known_secrets)
         ):
             raise CdmError(f"Choose a {label} device for the {label} slot", code="wrong_drm_system")
         if not allow_remote and name in remotes:
@@ -751,7 +763,7 @@ def _route_value(
                 f"{name} matches multiple DRM systems: rename one before using {label}",
                 code="ambiguous_device",
             )
-        if changed and kinds.get(name) != label:
+        if (changed or verify_local_magic) and kinds.get(name) != label:
             if label in all_kinds.get(name, set()):
                 raise CdmError(
                     f"{name} resolves to the {kinds[name]} device of the same name: rename one before using {label}",

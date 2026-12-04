@@ -3207,3 +3207,17 @@ def test_save_route_state_structured_errors_and_strict_validation(cdm_routes):
     with pytest.raises(cdm.CdmError) as exc:
         cdm.save_route_state(conf, wvds, prds, "NF", playready="shadow", verify_local_magic=True)
     assert exc.value.code == "wrong_drm_system"
+
+    for bad_kw in (
+        {"allow_remote": "false"},
+        {"reject_ambiguous": 1},
+        {"verify_local_magic": "true"},
+    ):
+        with pytest.raises(cdm.CdmError) as exc:
+            cdm.save_route_state(conf, wvds, prds, "NF", widevine="new", **bad_kw)
+        assert exc.value.code == "invalid_route"
+
+    conf.write_text("cdm:\n  MIXED:\n    widevine: ambig\n    playready: old\n")
+    with pytest.raises(cdm.CdmError) as exc:
+        cdm.save_route_state(conf, wvds, prds, "MIXED", playready="old", verify_local_magic=True)
+    assert exc.value.code == "ambiguous_device"
