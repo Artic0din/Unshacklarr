@@ -610,8 +610,10 @@ def _local_magic_ok(wvds: Path, prds: Path, kind: str, name: str) -> bool:
         candidate = folder / f"{name}{suffix}"
         try:
             mode = candidate.lstat().st_mode
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             continue
+        except OSError:
+            return False
         if stat.S_ISDIR(mode):
             continue
         if not stat.S_ISREG(mode):
@@ -761,7 +763,8 @@ def _route_value(
     for drm, name in slots.items():
         changed = drm in explicit_slots or drm == preferred
         label = "Widevine" if drm == "widevine" else "PlayReady"
-        if (changed or not allow_remote or reject_ambiguous or verify_local_magic) and (
+        is_local = name not in remotes
+        if (changed or not allow_remote or reject_ambiguous or (verify_local_magic and is_local)) and (
             name == NO_CDM or name not in kinds or has_secret(name, known_secrets)
         ):
             raise CdmError(f"Choose a {label} device for the {label} slot", code="wrong_drm_system")
@@ -772,14 +775,14 @@ def _route_value(
                 f"{name} matches multiple DRM systems: rename one before using {label}",
                 code="ambiguous_device",
             )
-        if (changed or verify_local_magic) and kinds.get(name) != label:
+        if (changed or (verify_local_magic and is_local)) and kinds.get(name) != label:
             if label in all_kinds.get(name, set()):
                 raise CdmError(
                     f"{name} resolves to the {kinds[name]} device of the same name: rename one before using {label}",
                     code="ambiguous_device",
                 )
             raise CdmError(f"Choose a {label} device for the {label} slot", code="wrong_drm_system")
-        if verify_local_magic and label not in remotes.get(name, set()):
+        if verify_local_magic and is_local:
             if wvds is None or prds is None or not _local_magic_ok(wvds, prds, label, name):
                 raise CdmError(f"Choose a {label} device for the {label} slot", code="wrong_drm_system")
     if not slots:

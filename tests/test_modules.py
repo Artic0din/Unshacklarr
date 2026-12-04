@@ -3232,3 +3232,28 @@ def test_save_route_state_structured_errors_and_strict_validation(cdm_routes):
         fifo = wvds / "pipe_dev.wvd"
         os.mkfifo(fifo)
         assert cdm._local_magic_ok(wvds, prds, "Widevine", "pipe_dev") is False
+
+    (wvds / "permfallback.prd").write_bytes(b"PRD\x03\x00")
+    real_lstat = Path.lstat
+
+    def deny_prds_lstat(self):
+        if self == prds / "permfallback.prd":
+            raise PermissionError("denied")
+        return real_lstat(self)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(Path, "lstat", deny_prds_lstat)
+        assert cdm._local_magic_ok(wvds, prds, "PlayReady", "permfallback") is False
+
+    conf.write_text(
+        "remote_cdm:\n"
+        "  - {name: remote_wv, type: widevine, host: https://cdm.invalid, secret: remote-secret}\n"
+        "cdm:\n"
+        "  REMOTE_WRONG_SLOT:\n"
+        "    widevine: new\n"
+        "    playready: remote_wv\n"
+    )
+    kept_remote, _, _ = cdm.save_route_state(
+        conf, wvds, prds, "REMOTE_WRONG_SLOT", widevine="new", allow_remote=True, verify_local_magic=True,
+    )
+    assert kept_remote.widevine == "new" and kept_remote.playready == "remote_wv"
