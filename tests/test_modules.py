@@ -3175,6 +3175,18 @@ def test_save_route_state_structured_errors_and_strict_validation(cdm_routes):
         cdm.save_route_state(conf, wvds, prds, "REMOTE_ROUTE", preferred="widevine", allow_remote=False)
     assert exc.value.code == "remote_disallowed"
 
+    with pytest.raises(cdm.CdmError) as exc:
+        cdm.save_route_state(conf, wvds, prds, "REMOTE_ROUTE", playready="old", allow_remote=False)
+    assert exc.value.code == "remote_disallowed"
+
+    with pytest.raises(cdm.CdmError) as exc:
+        cdm.save_route_state(conf, wvds, prds, "AMBIG_ROUTE", widevine="new", reject_ambiguous=True)
+    assert exc.value.code == "ambiguous_device"
+
+    with pytest.raises(cdm.CdmError) as exc:
+        cdm.save_route_state(conf, wvds, prds, "CORRUPT_ROUTE", playready="old", verify_local_magic=True)
+    assert exc.value.code == "wrong_drm_system"
+
     assert conf.read_bytes() == before
 
     saved, _, _ = cdm.save_route_state(

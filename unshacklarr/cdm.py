@@ -736,10 +736,11 @@ def _route_value(
     remotes = remote_kinds or {}
     known_secrets = secrets or set()
     for drm, name in slots.items():
-        if drm not in explicit_slots and drm != preferred:
-            continue
+        changed = drm in explicit_slots or drm == preferred
         label = "Widevine" if drm == "widevine" else "PlayReady"
-        if name == NO_CDM or has_secret(name, known_secrets):
+        if (changed or not allow_remote or reject_ambiguous or verify_local_magic) and (
+            name == NO_CDM or has_secret(name, known_secrets)
+        ):
             raise CdmError(f"Choose a {label} device for the {label} slot", code="wrong_drm_system")
         if not allow_remote and name in remotes:
             raise CdmError(f"Remote device {name} is not allowed for this route", code="remote_disallowed")
@@ -748,7 +749,7 @@ def _route_value(
                 f"{name} matches multiple DRM systems: rename one before using {label}",
                 code="ambiguous_device",
             )
-        if kinds.get(name) != label:
+        if changed and kinds.get(name) != label:
             if label in all_kinds.get(name, set()):
                 raise CdmError(
                     f"{name} resolves to the {kinds[name]} device of the same name: rename one before using {label}",
