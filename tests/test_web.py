@@ -924,7 +924,7 @@ def test_lightweight_authentication_refresh_repaints_visible_status():
     if not shutil.which("node"):
         pytest.skip("node is not installed")
     source = (Path(__file__).parents[1] / "unshacklarr" / "static" / "js" / "schedule.js").read_text()
-    render = re.search(r"^function renderHealth\(.*?^\}", source, re.M | re.S).group()
+    render = re.search(r"^function renderHealth\(h[^)]*\) \{.*?^\}", source, re.M | re.S).group()
     render += "\n" + re.search(r"^function paintLights\(h\) \{.*?^\}", source, re.M | re.S).group()
     details = re.search(r"^let unshackleDetails = .*;$", source, re.M).group()
     harness = f"""
@@ -2242,7 +2242,7 @@ def test_browser_response_errors_redact_sensitive_detail():
 const tr = (text) => text;
 ''' + function + r'''
 const privateValue = "not-for-display-123";
-const body = `Wrong password: retry\nGET /callback?access_token=${privateValue}\nX-Secret-Key: ${privateValue}\nhttp://:${privateValue}@example.invalid`;
+const body = `Wrong password: retry\nGET /callback?access_token=${privateValue}\nDetached ?token=${privateValue} &api-key=${privateValue}\nhttps://example.com:8443?email=a@b&sig=${privateValue}\nhttps://example.com:8443?a@private.test\nhttp://u:p@host?mail=a@private.test/path\nhttp://user:sec?r=t@proxy:8080/path\nX-Secret-Key: ${privateValue}\nhttp://:${privateValue}@example.invalid`;
 const response = { status: 401, statusText: "Unauthorized", text: async () => body };
 responseError(response).then((error) => console.log(JSON.stringify({
   message: error.message,
@@ -2256,7 +2256,12 @@ responseError(response).then((error) => console.log(JSON.stringify({
     result = json.loads(run.stdout)
     assert result["privateValue"] not in result["message"]
     assert result["privateValue"] not in result["detail"]
-    assert "access_token=***" in result["detail"]
+    assert "GET /callback\n" in result["detail"]
+    assert "token=***" in result["detail"]
+    assert "api-key=***" in result["detail"]
+    assert "sig=" not in result["detail"]
+    assert "private.test" not in result["detail"]
+    assert "http://***@proxy:8080/path" in result["detail"]
     assert "X-Secret-Key: ***" in result["detail"]
     assert "http://***@example.invalid" in result["detail"]
     assert result["control"].startswith("Wrong password: retry")
@@ -2275,7 +2280,11 @@ const tr = (text) => text;
 ''' + function + r'''
 const body = "//" + ":".repeat(100000);
 const response = { status: 500, statusText: "Error", text: async () => body };
-responseError(response).then((error) => console.log(error.detail.length));
+const dots = "a?" + ".".repeat(16000) + "a";
+Promise.all([
+  responseError(response),
+  responseError({ status: 500, statusText: "Error", text: async () => dots }),
+]).then(([error]) => console.log(error.detail.length));
 '''
     run = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=1)
     assert run.returncode == 0, run.stderr
@@ -3570,6 +3579,9 @@ def test_a_season_missing_from_its_service_is_found_on_another_and_kept(tmp_path
         web.seasons_elsewhere(show, {"id": 8, "title": "X"}, found)
 
     class Limited:  # the search itself at serve's limit: the pass stops, nothing kept as searched
+        def dl_config(self):
+            return {}
+
         def call(self, *a, **k):
             limited(None)
     monkeypatch.setattr(web, "search_series_url", search)
@@ -3681,7 +3693,7 @@ def test_a_country_title_finds_its_episode_and_a_number_saying_another_finds_not
               {"id": 21, "seasonNumber": 2, "episodeNumber": 1, "title": "Ghana"}, {"id": 22, "seasonNumber": 2, "episodeNumber": 2, "title": "Chili"},
               {"id": 31, "seasonNumber": 3, "episodeNumber": 1, "title": "Pérou"}, {"id": 32, "seasonNumber": 3, "episodeNumber": 2, "title": "TBA"},
               {"id": 99, "seasonNumber": 1, "episodeNumber": 9, "title": "France"}, {"id": 98, "seasonNumber": 2, "episodeNumber": 9, "title": "France"}]
-    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "RMCP", "cli_params": []}]})
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "RMCP", "cli_params": []}], "config": {}})
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **q: sonarr if path == "episode" else {})
     monkeypatch.setattr(web, "tmdb_key", lambda: "")
     probed = web.probe_series({"service": "RMCP", "title": "x"}, 1)
@@ -3703,7 +3715,7 @@ def test_an_episode_named_by_the_first_of_its_stories_is_available_by_its_very_t
     # RBT on 9Now lists one episode, two stories, no date
     service = [{"type": "episode", "season": 5, "number": 166, "name": "Ep 166 Pretty Little Penny/Passed in Not Passed Out"}]
     sonarr = [{**e, "airDateUtc": f"{e['airDate']}T09:30:00Z"} for e in RBT_SONARR]
-    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "NINE", "cli_params": []}]})
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "NINE", "cli_params": []}], "config": {}})
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **q: sonarr if path == "episode" else {})
     monkeypatch.setattr(web, "tmdb_key", lambda: "")
     probed = web.probe_series({"service": "NINE", "title": "x"}, 1)
@@ -3723,7 +3735,7 @@ def test_the_same_stories_in_another_order_are_the_episodes_very_title_and_alike
                {"type": "episode", "season": 4, "number": 9, "name": "Runaround / The Night Cap"}]
     sonarr = [{"id": 1, "seasonNumber": 12, "episodeNumber": 13, "title": "Mobbed/Night Shift", "airDate": "2012-06-28", "airDateUtc": "2012-06-28T09:00:00Z"},
               {"id": 2, "seasonNumber": 4, "episodeNumber": 7, "title": "The Run Around/Night Cap", "airDate": "2006-08-24", "airDateUtc": "2006-08-24T09:00:00Z"}]
-    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "BINGE", "cli_params": []}]})
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "BINGE", "cli_params": []}], "config": {}})
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **q: sonarr if path == "episode" else {})
     monkeypatch.setattr(web, "tmdb_key", lambda: "")
     probed = web.probe_series({"service": "BINGE", "title": "x"}, 1)
@@ -3744,7 +3756,7 @@ def test_a_title_added_by_its_stories_does_not_change_how_the_other_episodes_are
                [(1, "Opening Night"), (2, "Last Call"), (3, "Case Closed"), (4, "Night Shift / Mobbed")]]
     sonarr = [{"id": n, "seasonNumber": 1, "episodeNumber": n, "title": name, "airDate": f"2020-01-0{n}", "airDateUtc": f"2020-01-0{n}T09:00:00Z"}
               for n, name in [(1, "Opening Night"), (2, "Last Call"), (3, "The Long Goodbye"), (4, "Mobbed/Night Shift")]]
-    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "BINGE", "cli_params": []}]})
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "BINGE", "cli_params": []}], "config": {}})
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **q: sonarr if path == "episode" else {"tmdbId": 5})
     monkeypatch.setattr(web, "tmdb_key", lambda: "key")
     monkeypatch.setattr(web, "tmdb_episodes", lambda tmdb_id: [{"names": ["The Long Goodbye"], "air_date": "2020-01-03", "season": 1, "number": 3}])
@@ -3767,7 +3779,7 @@ def test_a_title_added_by_its_stories_does_not_hand_its_old_number_to_another_ep
                "airDate": "2020-01-01", "airDateUtc": "2020-01-01T09:00:00Z"},
               {"id": 2, "seasonNumber": 2, "episodeNumber": 13, "absoluteEpisodeNumber": 25, "title": "Mobbed / Night Shift",
                "airDate": "2020-04-01", "airDateUtc": "2020-04-01T09:00:00Z"}]
-    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "BINGE", "cli_params": []}]})
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "BINGE", "cli_params": []}], "config": {}})
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **q: sonarr if path == "episode" else {})
     monkeypatch.setattr(web, "tmdb_key", lambda: "")
     probed = web.probe_series({"service": "BINGE", "title": "x"}, 1)
@@ -3778,7 +3790,7 @@ def test_a_title_added_by_its_stories_does_not_hand_its_old_number_to_another_ep
     service = [{"type": "episode", "season": 1, "number": 4, "name": "Night Shift / Mobbed"}]
     sonarr[:] = [{"id": n, "seasonNumber": 1, "episodeNumber": n, "title": name, "airDate": f"2020-01-0{n}", "airDateUtc": f"2020-01-0{n}T09:00:00Z"}
                  for n, name in [(4, "Something Else"), (5, "Another Thing"), (9, "Mobbed/Night Shift")]]
-    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "BINGE", "cli_params": []}]})
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "BINGE", "cli_params": []}], "config": {}})
     moved = {9: {"service": "S01E04", "name": "Night Shift / Mobbed", "match": "title", "same": True}}
     assert web.probe_series({"service": "BINGE", "title": "x"}, 1)["available"] == moved
     # unless an episode was given that number by hand: then all stays as it was found before, and the title adds nothing
@@ -3807,7 +3819,7 @@ def test_an_episode_at_its_own_number_is_kept_when_its_title_only_differs_a_litt
     # the 12th episode of the series, numbered S02E01 by Sonarr: the service's S01E12 "France" is free, and nearly its title
     sonarr.append({"id": 20, "seasonNumber": 2, "episodeNumber": 1, "absoluteEpisodeNumber": 12, "title": "La France",
                    "airDate": "2003-05-01", "airDateUtc": "2003-05-01T09:00:00Z"})
-    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "NF", "cli_params": []}]})
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "NF", "cli_params": []}], "config": {}})
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **q: sonarr if path == "episode" else {})
     monkeypatch.setattr(web, "tmdb_key", lambda: "")
     available = web.probe_series({"service": "NF", "title": "x"}, 1)["available"]
@@ -3844,7 +3856,7 @@ def test_a_service_naming_episodes_in_another_language_is_matched_through_tmdb(t
     sonarr = [{"id": 200 + n, "seasonNumber": 2, "episodeNumber": n, "title": t, "airDate": f"1999-10-0{n}"} for n, t in
               [(1, "A Flight to Remember"), (2, "Mars University"), (3, "When Aliens Attack"), (4, "Fry & the Slurm Factory")]]
     sonarr += [{"id": 801, "seasonNumber": 8, "episodeNumber": 1, "title": "The One Amigo", "airDate": "2023-07-24"}]
-    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "DSNP", "cli_params": []}]})
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "DSNP", "cli_params": []}], "config": {}})
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **q: sonarr if path == "episode" else {"tmdbId": 615})
     monkeypatch.setattr(web, "tmdb_key", lambda: "")
     show = {"service": "DSNP", "title": "x", "season_offset": 3, "season_offset_from": 8}
@@ -3859,7 +3871,7 @@ def test_a_service_naming_episodes_in_another_language_is_matched_through_tmdb(t
     found = web.probe_series(show, 1)["available"]
     assert found[202] == {"service": "S02E02", "name": "L'Université martienne", "match": "title", "same": True}  # its French name on TMDB
     swapped = [{**t, "number": 5 - t["number"]} if t["season"] == 2 else t for t in service]  # the service's order reversed
-    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": swapped, "services": [{"tag": "DSNP", "cli_params": []}]})
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": swapped, "services": [{"tag": "DSNP", "cli_params": []}], "config": {}})
     found = web.probe_series(show, 1)["available"]
     assert found[202]["service"] == "S02E03" and found[204]["service"] == "S02E01"  # the title wins over the number
 
@@ -3877,7 +3889,7 @@ def test_two_episodes_aired_the_same_day_keep_their_number_and_their_titles(tmp_
     sonarr = [{"id": 1100 + n, "seasonNumber": 11, "episodeNumber": n, "title": en, "airDate": "2026-08-03" if n < 3 else f"2026-08-1{n}"}
               for n, en, _ in pairs]
     tmdb = [{"names": [en, fr], "air_date": e["airDate"], "season": 11, "number": n} for (n, en, fr), e in zip(pairs, sonarr)]
-    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "DSNP", "cli_params": []}]})
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "DSNP", "cli_params": []}], "config": {}})
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **q: sonarr if path == "episode" else {"tmdbId": 615})
     monkeypatch.setattr(web, "tmdb_key", lambda: "key")
     monkeypatch.setattr(web, "tmdb_episodes", lambda tmdb_id: tmdb)
@@ -3989,7 +4001,7 @@ def test_tvdbs_own_titles_in_your_language_match_a_service_that_numbers_nothing(
                [(1, "E1 Kad Merad"), (2, "Orelsan"), (3, "E6 Franck Dubosc"), (4, "Omar Sy")]]
     sonarr = [{"id": i, "seasonNumber": s, "episodeNumber": e, "title": "TBA", "airDate": f"2025-0{e}-01"}
               for i, (s, e) in enumerate([(4, 4), (4, 6), (5, 1), (3, 6)], start=10)]
-    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "MLT", "cli_params": []}]})
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "MLT", "cli_params": []}], "config": {}})
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **q: sonarr if path == "episode" else {"tvdbId": 425943})
     monkeypatch.setattr(web, "tmdb_key", lambda: "")
     monkeypatch.setattr(web, "tvdb_titles", lambda tvdb: {"S04E04": "Orelsan", "S04E06": "Frank Dubosc", "S05E01": "Kad Mérad", "S03E06": "Omar Sy"})
@@ -4858,7 +4870,7 @@ def test_an_anime_numbered_from_its_first_episode_is_found_by_its_absolute_numbe
                [(1, 1), (1, 2), (2, 3), (2, 4)]]
     sonarr = [{"id": i, "seasonNumber": s, "episodeNumber": e, "absoluteEpisodeNumber": a, "title": f"English {a}"}
               for i, (s, e, a) in enumerate([(1, 1, 1), (1, 2, 2), (2, 1, 3), (2, 2, 4), (3, 1, 5)], start=10)]
-    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "NF", "cli_params": []}]})
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "NF", "cli_params": []}], "config": {}})
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **q: sonarr if path == "episode" else {"tvdbId": 451479})
     monkeypatch.setattr(web, "tmdb_key", lambda: "")
     monkeypatch.setattr(web, "tvdb_titles", lambda tvdb: {})
@@ -5179,6 +5191,9 @@ def test_an_episode_link_is_still_searched_beside_a_homepage_of_its_service(tmp_
     home = {"service": "TEN", "url": "https://10.com.au/press/x", "country": "AU", "found_by": "homepage"}
 
     class Backend:
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, json=None, **_):
             return {"results": [{"title": "FBI True", "url": "https://10.com.au/fbi-true"}]}
 
@@ -5932,6 +5947,7 @@ def test_a_series_is_found_by_name_on_its_service(tmp_path, monkeypatch):
             raise web.UnshackleError("unshackle serve: Search is not supported by NF")
         return {"results": [{"id": "123", "title": "Show", "label": "SERIES", "description": "x" * 500, "url": "https://tf1/show"}, {"title": "no id"}]}
     monkeypatch.setattr(web.UNSHACKLE, "call", serve)
+    monkeypatch.setattr(web.UNSHACKLE, "dl_config", lambda: {})
     web.app._middlewares = type(web.app._middlewares)([web.same_origin_only])  # logged in, for this test
 
     async def go():
@@ -5945,6 +5961,40 @@ def test_a_series_is_found_by_name_on_its_service(tmp_path, monkeypatch):
     assert found[0] == 200 and found[1]["results"] == [{"id": "123", "title": "Show", "label": "SERIES", "description": "x" * 240, "url": "https://tf1/show"}]
     assert asked[0] == {"profile": "alt", "service": "TF1", "query": "Show"}  # the series' own profile
     assert unsupported == (400, "NF can't be searched: paste the series' URL instead") and empty[0] == 400
+
+
+def test_searches_and_listings_sign_in_as_unshackle_yaml_says(tmp_path, monkeypatch):
+    # #326: serve does not apply unshackle.yaml's dl:, so a lookup sent without it used another account, or no proxy
+    from aiohttp.test_utils import TestClient, TestServer
+    monkeypatch.setenv("UNSHACKLARR_DATA", str(tmp_path))
+    import unshacklarr.sync
+    import unshacklarr.web
+    importlib.reload(unshacklarr.sync)
+    web = importlib.reload(unshacklarr.web)
+    asked = []
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, json=None, **_: asked.append(json) or {"results": [], "titles": []})
+    monkeypatch.setattr(web.UNSHACKLE, "services", lambda: [])
+    monkeypatch.setattr(web.UNSHACKLE, "dl_config", lambda: {"profile": "yaml", "proxy": "http://yaml:3128", "remote": True, "server": "far",
+                                                             "TF1": {"no_proxy": True}})
+    web.app._middlewares = type(web.app._middlewares)([web.same_origin_only])  # logged in, for this test
+
+    async def search():
+        async with TestClient(TestServer(web.app)) as client:
+            r = await client.post("/api/series/search", json={"show": {"service": "TF1", "options": {"--profile": "alt"}}, "query": "Show"},
+                                  headers={"X-Unshackle": "1"})
+            return r.status
+
+    assert asyncio.run(search()) == 200
+    web.list_titles({"service": "MLT", "title": "https://mlt/show"})
+    web.search_series_url("TF1", "Show")
+    web.page_of_season({"service": "MLT", "title": "https://mlt/show"}, "Show", 1)
+
+    assert [{k: v for k, v in p.items() if k not in ("service", "query", "title_id")} for p in asked] == [
+        {"profile": "alt", "no_proxy": True},
+        {"profile": "yaml", "proxy": "http://yaml:3128"},
+        {"profile": "yaml", "no_proxy": True},
+        {"profile": "yaml", "proxy": "http://yaml:3128"},
+    ]
 
 
 def test_other_servers_keep_their_key_hidden_and_ladders_are_checked(tmp_path, monkeypatch):
@@ -6382,6 +6432,9 @@ def test_an_episode_only_link_gives_way_to_the_series_found_by_its_title(tmp_pat
         def __init__(self, results=None, error=None):
             self.results, self.error, self.asked = results or [], error, []
 
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, json=None, **_):
             self.asked.append(json)
             if self.error:
@@ -6427,6 +6480,9 @@ def test_a_hayu_episode_link_gives_way_to_the_show_found_by_its_title(tmp_path, 
         """
 
     class Backend:
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, json=None, **_):
             return {"results": [{"title": "The Real Housewives of London", "url": "https://www.hayu.com/show/630020136307"}]}
 
@@ -6483,6 +6539,9 @@ def test_a_channel_listing_routes_to_the_brands_own_service(tmp_path, monkeypatc
     class Backend:
         def __init__(self, results):
             self.results, self.asked = results, []
+
+        def dl_config(self):
+            return {}
 
         def call(self, method, path, json=None, **_):
             self.asked.append(json)
@@ -6544,6 +6603,9 @@ def test_audio_described_and_auslan_editions_are_never_filled_in(tmp_path, monke
     assert kept == [main] and web.brand_fallbacks(kept, kept, domains) == []
     # A service that can search finds the show itself by its title: that link is shown, as a normal suggestion.
     class Backend:
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, json=None, **_):
             return {"results": [{"title": "Strife", "url": "https://binge.com.au/en-AU/show-detail/strife/ArticleId:9/9"}]}
     monkeypatch.setattr(web, "sonarr_series", lambda: [{"tmdbId": 1, "title": "Strife"}])
@@ -6562,6 +6624,9 @@ def test_audio_described_and_auslan_editions_are_never_filled_in(tmp_path, monke
     assert web.accessible_edition("https://binge.com.au/en-AU/show-detail/audio%2Ddescription-strife/ArticleId:1/1")
     # A title search that also finds the edition under the same title still picks the show itself.
     class Both:
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, json=None, **_):
             return {"results": [{"title": "Strife", "url": "https://binge.com.au/en-AU/show-detail/audio-description-strife/A:1/1"},
                                 {"title": "Strife", "url": "https://binge.com.au/en-AU/show-detail/strife/A:9/9"}]}
@@ -7544,6 +7609,98 @@ def test_a_spelled_out_part_number_counts_as_the_digit():
     assert last_number("fallen women") is None and same_title("fallen women", "fallen woman")
 
 
+def test_a_roman_part_number_counts_as_the_digit():
+    from unshacklarr.web import last_number, plain_title, same_title
+    assert not same_title(plain_title("The Ambush Part II"), plain_title("The Ambush Part I"))
+    two = [plain_title(t) for t in ("The Ambush Part II", "The Ambush Pt II", "The Ambush Pt. 2", "The Ambush Part Two", "The Ambush Part 2", "The Ambush (2)")]
+    one = [plain_title(t) for t in ("The Ambush Part I", "The Ambush Pt I", "The Ambush Pt. 1", "The Ambush Part One", "The Ambush Part 1", "The Ambush (1)")]
+    assert all(same_title(a, b) for a in two for b in two)
+    assert not any(same_title(a, b) for a in two for b in one)
+    numerals = "I II III IV V VI VII VIII IX X XI XII XIII XIV XV XVI XVII XVIII XIX XX".split()
+    assert [last_number(plain_title(f"The Finale Part {n}")) for n in numerals] == list(range(1, 21))
+    assert plain_title("No Way Out, Part II: The Evilution of Frank") == plain_title("No Way Out, Part 2: The Evilution of Frank")
+    assert same_title(plain_title("Home Part V"), plain_title("Home Part Five"))
+    assert same_title(plain_title("Home Pt II"), plain_title("Home Part Two"))
+    assert plain_title("Part I: One Day") == "part 1 one day"
+    assert plain_title("The Finale Part Twenty One") == "the finale part 21"
+    assert not same_title(plain_title("The Finale Part Twenty One"), plain_title("The Finale Part Twenty Two"))
+    # a roman-looking word after anything but "part" or "pt" stays a word
+    assert plain_title("Malcolm X") == "malcolm x" and last_number(plain_title("Who Am I")) is None
+
+
+def test_roman_part_numbers_find_their_own_episode():
+    from unshacklarr.web import match_by_title
+    # Binge's "Pt I" and "Pt II" (TVDB 324846 S04E17 and S04E18) and Paramount+'s "No Way Out, Part II: …" (TVDB 75710
+    # S02E23) were matched to nothing; the titles here are made up in their shapes
+    sonarr = [{"id": 1, "seasonNumber": 0, "episodeNumber": 1, "title": "The Reckoning (1)", "airDate": "2026-03-01"},
+              {"id": 2, "seasonNumber": 0, "episodeNumber": 2, "title": "The Reckoning (2)", "airDate": "2026-03-08"},
+              {"id": 3, "seasonNumber": 2, "episodeNumber": 22, "title": "No Way Out (1)", "airDate": "2007-05-16"},
+              {"id": 4, "seasonNumber": 2, "episodeNumber": 23, "title": "No Way Out (2)", "airDate": "2007-05-23"}]
+    service = [{"season": 4, "number": 17, "name": "The Reckoning Pt I"}, {"season": 4, "number": 18, "name": "The Reckoning Pt II"},
+               {"season": 2, "number": 23, "name": "No Way Out, Part II: The Evilution of Frank"}]
+    found = match_by_title(service, sonarr, [])
+    assert {k: m["episodeId"] for k, m in found.items()} == {"S04E17": 1, "S04E18": 2, "S02E23": 4}
+    # differing part numbers before a shared subtitle never cross-match
+    subtitled_sonarr = [
+        {"id": 10, "seasonNumber": 1, "episodeNumber": 7, "title": "Part Seven: One Day", "airDate": "2026-04-01"},
+        {"id": 11, "seasonNumber": 1, "episodeNumber": 2, "title": "Part II: Room 101", "airDate": "2026-04-08"},
+    ]
+    subtitled_service = [
+        {"season": 1, "number": 1, "name": "Part One: One Day"},
+        {"season": 1, "number": 1, "name": "Part I: Room 101"},
+    ]
+    assert match_by_title(subtitled_service[:1], subtitled_sonarr, []) == {}
+    assert match_by_title(subtitled_service[1:], subtitled_sonarr, []) == {}
+    from unshacklarr.web import not_another, plain_title, spelt_alike
+    assert not spelt_alike(plain_title("Part One: Room 101"), plain_title("Part Seven: Room 101"))
+    assert not not_another(plain_title("Part One: Room 101"), plain_title("Part Seven: Room 101"))
+    swapped_sonarr = [{"id": 12, "seasonNumber": 1, "episodeNumber": 7, "title": "The End / Part Seven: Room 101", "airDate": "2026-04-01"}]
+    swapped_service = [{"season": 1, "number": 1, "name": "Part One: Room 101 / The End"}]
+    assert match_by_title(swapped_service, swapped_sonarr, []) == {}
+    joined_sonarr = [
+        {"id": 13, "seasonNumber": 1, "episodeNumber": 1, "title": "The Ambush (1)", "airDate": "2026-04-01"},
+        {"id": 14, "seasonNumber": 1, "episodeNumber": 2, "title": "The Escape (2)", "airDate": "2026-04-08"},
+    ]
+    joined_service = [{"season": 1, "number": 1, "name": "The Ambush Part 1 / The Escape Part II"}]
+    assert {k: m["episodeId"] for k, m in match_by_title(joined_service, joined_sonarr, []).items()} == {"S01E01": 13}
+    # unspaced slash after digit still splits stories; swapped part numbers never match; tens compounds do not cross-match
+    unspaced_service = [{"season": 1, "number": 1, "name": "The Ambush Part 1/The Escape Part II"}]
+    assert {k: m["episodeId"] for k, m in match_by_title(unspaced_service, joined_sonarr, []).items()} == {"S01E01": 13}
+    # A standalone exact service episode keeps its match instead of losing it to a joined title's first-story rescue
+    both_service = [
+        {"season": 1, "number": 1, "name": "The Ambush Part 1"},
+        {"season": 1, "number": 2, "name": "The Ambush Part 1 / The Escape Part 2"},
+    ]
+    assert {k: m["episodeId"] for k, m in match_by_title(both_service, joined_sonarr[:1], []).items()} == {"S01E01": 13}
+    from unshacklarr.web import same_title
+    assert not same_title(plain_title("The Ambush Part 1 / The Escape Part 2"), plain_title("The Ambush Part 2 / The Escape Part 1"))
+    assert plain_title("Show Part Twenty One") == "show part 21"
+    assert plain_title("Show Part Twenty-One") == "show part 21"
+    assert plain_title("Part Twenty: One Day") == "part 20 one day"
+    assert plain_title("Part Twenty - One Day") == "part 20 one day"
+    assert not same_title(plain_title("Show Part Twenty One"), plain_title("Show Part Twenty Two"))
+    assert same_title(plain_title("Show Part Twenty One"), plain_title("Show Part 21"))
+    # Punctuation or spaced dash between tens and ones stays separate; shared part numbers never override conflicting trailing numbers
+    punct_sonarr = [
+        {"id": 15, "seasonNumber": 1, "episodeNumber": 20, "title": "Part 20: One Day", "airDate": "2026-04-01"},
+        {"id": 16, "seasonNumber": 1, "episodeNumber": 21, "title": "Part 21: Day", "airDate": "2026-04-08"},
+    ]
+    assert {k: m["episodeId"] for k, m in match_by_title([{"season": 1, "number": 20, "name": "Part Twenty: One Day"}], punct_sonarr, []).items()} == {"S01E20": 15}
+    assert {k: m["episodeId"] for k, m in match_by_title([{"season": 1, "number": 20, "name": "Part Twenty - One Day"}], punct_sonarr, []).items()} == {"S01E20": 15}
+    courtroom_sonarr = [
+        {"id": 17, "seasonNumber": 1, "episodeNumber": 2, "title": "Courtroom Part 2: Day 2", "airDate": "2026-04-01"},
+        {"id": 18, "seasonNumber": 1, "episodeNumber": 3, "title": "Courtroom Part 2: Recap of Part 1", "airDate": "2026-04-08"},
+        {"id": 19, "seasonNumber": 1, "episodeNumber": 4, "title": "Courtroom Part 2: Room 101", "airDate": "2026-04-15"},
+    ]
+    assert not same_title(plain_title("Courtroom Part 2: Day 1"), plain_title("Courtroom Part 2: Day 2"))
+    assert match_by_title([{"season": 1, "number": 1, "name": "Courtroom Part 2: Day 1"}], courtroom_sonarr, []) == {}
+    assert match_by_title([{"season": 1, "number": 2, "name": "Courtroom Part 2"}], courtroom_sonarr[1:2], []) == {}
+    assert {k: m["episodeId"] for k, m in match_by_title([{"season": 1, "number": 4, "name": "Courtroom Part 2: Room"}], courtroom_sonarr[2:], []).items()} == {"S01E04": 19}
+    wilderness_sonarr = [{"id": 20, "seasonNumber": 1, "episodeNumber": 1, "title": "The Very Long Journey Through The Wilderness Part 1", "airDate": "2026-04-01"}]
+    assert match_by_title([{"season": 1, "number": 2, "name": "Home Part 1 / The Very Long Journey Through The Wilderness Part 2"}], wilderness_sonarr, []) == {}
+    assert not same_title(plain_title("the long story episode 2"), plain_title("the long story episode 2 part 2 episode 3"))
+
+
 def test_the_library_folders_are_browsed_and_checked(tmp_path, monkeypatch):
     # Add audio track: folders listed (names only, no file), and a real file of Sonarr's looked for with the two roots
     from unshacklarr import web
@@ -7657,7 +7814,7 @@ def test_a_flat_brand_page_is_matched_by_title_and_offered_no_season_map(tmp_pat
     sonarr = [ep(81, 8, 1, "Stalkers: Episode 1", "2025-02-01T21:00:00Z"), ep(82, 8, 2, "Stalkers: Episode 2", "2025-02-08T21:00:00Z"),
               ep(91, 9, 1, "Rape on Trial: Episode 1", "2025-11-01T21:00:00Z"), ep(92, 9, 2, "Rape on Trial: Episode 2", "2025-11-08T21:00:00Z"),
               ep(93, 9, 3, "Meet the Shoplifters", "2026-01-10T21:00:00Z"), ep(101, 10, 1, "Fallen Women", "2026-09-20T21:00:00Z")]
-    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "iP", "cli_params": []}]})
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "iP", "cli_params": []}], "config": {}})
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **q: sonarr if path == "episode" else {})
     monkeypatch.setattr(web, "tmdb_key", lambda: "")
     found = web.probe_series({"service": "iP", "title": "https://www.bbc.co.uk/iplayer/episodes/b048vy8l"}, 1)
@@ -7766,6 +7923,9 @@ def test_a_season_missing_from_the_page_is_offered_the_show_its_titles_name(tmp_
     searched = []
 
     class Serve:
+        def dl_config(self):
+            return {}
+
         def call(self, method, path, json=None):
             searched.append(json["query"])
             return {"results": [{"id": "x", "url": "https://sbs/apollo-has-fallen", "title": "Apollo Has Fallen"},
@@ -7827,7 +7987,7 @@ def test_words_alike_in_two_languages_do_not_make_a_service_speak_ours(tmp_path,
     en2 = ["Secret", "Rivalry", "Passion", "Danger", "Retirement", "Neighbors", "Pride", "Debt", "Errands", "Wedding", "Legacy", "Uncle Sam", "Surprise"]
     service = [{"type": "episode", "season": s, "number": i + 1, "name": n} for s, names in ((1, fr), (2, fr2)) for i, n in enumerate(names)]
     sonarr = [{"id": s * 100 + i + 1, "seasonNumber": s, "episodeNumber": i + 1, "title": n} for s, names in ((1, en), (2, en2)) for i, n in enumerate(names)]
-    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "DSNP", "cli_params": []}]})
+    monkeypatch.setattr(web.UNSHACKLE, "call", lambda method, path, **k: {"titles": service, "services": [{"tag": "DSNP", "cli_params": []}], "config": {}})
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **q: sonarr if path == "episode" else {})
     monkeypatch.setattr(web, "tmdb_key", lambda: "")
     monkeypatch.setattr(web, "tvdb_titles", lambda tvdb: {})
@@ -9347,13 +9507,90 @@ def test_a_queued_episode_taken_out_is_never_handed_to_the_job_loop_as_well(tmp_
             turns[-1].join(0.3)
             return card
     batch = "20261116-120000-abcdef"
-    monkeypatch.setattr(sync, "waiting", Racy({n: {"batch": batch, "tvdbId": 1, "sxxeyy": f"S02E0{n - 200}"} for n in (205, 206, 207)}))
-    asyncio.run(web.unqueue(SimpleNamespace(match_info={"episode_id": "205"})))
+    monkeypatch.setattr(sync, "waiting", Racy({f"waiting-{n}": {"batch": batch, "tvdbId": 1, "sxxeyy": f"S02E0{n - 200}", "episodeId": n}
+                                               for n in (205, 206, 207)}))
+    asyncio.run(web.unqueue(SimpleNamespace(match_info={"episode_id": "205"}, query={})))
     asyncio.run(web.v1_stop(SimpleNamespace(match_info={"run_id": "waiting-206"})))
     asyncio.run(web.stop_job(SimpleNamespace(match_info={"batch": batch})))
     for t in turns:
         t.join(5)
     assert seen == [True, True, True] and not sync.waiting and not sync.unqueued
+
+
+@pytest.fixture
+def episode_42_queued_in_two_sonarrs(tmp_path, monkeypatch):
+    """Episode 42 picked in the main Sonarr and in sonarr-4k (two ids alike, two episodes), then a restart: both jobs
+    picked up again, each held at its download so its episode 42 waits. The web module, each Sonarr's job, and the
+    hold of each job (set: its download ends)."""
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
+    monkeypatch.setattr(sync, "SONARRS", {"sonarr-4k": {"name": "sonarr-4k", "quality_ladder": "4K"}})
+    monkeypatch.setattr(sync, "read_file", lambda: {"series": {7: {"service": "TEST", "title": "https://example.com/show"}}})
+    monkeypatch.setattr(sync, "chosen_episodes", lambda ids: [
+        {"id": i, "seriesId": 7, "seasonNumber": 1, "episodeNumber": 2, "series": {"tvdbId": 7, "title": "Show"}} for i in ids])
+    names = ("", "sonarr-4k")
+    reached, held, threads = {n: threading.Event() for n in names}, {n: threading.Event() for n in names}, {}
+
+    def download(*_args, **_kwargs):
+        name = (sync.instance() or {}).get("name", "")
+        threads[name] = threading.current_thread()
+        reached[name].set()
+        return 0 if held[name].wait(5) else 1
+
+    monkeypatch.setattr(sync, "run_episodes", download)
+    batches = {"": "20261204-100000-aaaaaa", "sonarr-4k": "20261204-100000-bbbbbb"}
+    store = sync.job_store()
+    for name, batch in batches.items():
+        store.admit(web.download_request([42], name, "manual", False, None), job_id=batch)
+    assert web.resume_queue() == 2
+    assert all(event.wait(5) for event in reached.values())
+    yield web, batches, held, threads
+    for event in held.values():
+        event.set()
+    for thread in web.sync_threads:
+        thread.join(5)
+
+
+def queued_downloads(web) -> list[dict]:
+    return [d for d in json.loads(asyncio.run(web.v1_downloads(SimpleNamespace(query={}))).body) if d["state"] == "queued"]
+
+
+def test_episode_42_queued_in_two_sonarrs_has_a_card_in_each_cancelled_on_its_own(episode_42_queued_in_two_sonarrs):
+    # Back after the restart, each Sonarr's episode 42 has its own card, listed and counted as queued; cancelled from
+    # the API or from Activity, only that one is
+    web, batches, _, _ = episode_42_queued_in_two_sonarrs
+    store = web.sonarr_sync.job_store()
+    state = lambda name: store.get_job(batches[name]).children[0].state
+    ids = [d["id"] for d in queued_downloads(web)]
+    assert len(set(ids)) == 2 and "waiting-42" in ids  # the main Sonarr's keeps the id it always had
+    other, = set(ids) - {"waiting-42"}
+    assert re.fullmatch(r"[A-Za-z0-9._~-]+", other)  # in a URL as it is
+    assert {c["id"] for c in json.loads(asyncio.run(web.runs(SimpleNamespace(query={}))).body)} == {"waiting-42", other}
+    assert json.loads(asyncio.run(web.v1_status(None)).body)["downloads"]["queued"] == 2
+
+    assert asyncio.run(web.v1_stop(SimpleNamespace(match_info={"run_id": "waiting-0042"}))).status == 200
+    assert (state(""), state("sonarr-4k")) == ("cancelled", "waiting")
+    assert [d["id"] for d in queued_downloads(web)] == [other]
+
+    request = SimpleNamespace(match_info={"episode_id": "42"}, query={"sonarr": "sonarr-4k"})  # its cross in Activity
+    assert asyncio.run(web.unqueue(request)).status == 200
+    assert state("sonarr-4k") == "cancelled" and not queued_downloads(web)
+    cancelled = [json.loads(p.read_text()) for p in web.sonarr_sync.RUNS_DIR.glob("*.json")]
+    assert sorted((c["outcome"], c.get("instance", "")) for c in cancelled) == [("cancelled", ""), ("cancelled", "sonarr-4k")]
+
+
+def test_stopping_or_finishing_one_sonarrs_job_leaves_the_others_episode_42_queued(episode_42_queued_in_two_sonarrs):
+    web, batches, held, threads = episode_42_queued_in_two_sonarrs
+    store = web.sonarr_sync.job_store()
+    assert asyncio.run(web.stop_job(SimpleNamespace(match_info={"batch": batches[""]}))).status == 200
+    assert store.get_job(batches[""]).children[0].state == "cancelled"
+    left = [d["id"] for d in queued_downloads(web)]
+    assert len(left) == 1 and left != ["waiting-42"]  # sonarr-4k's, still there
+    held[""].set()  # the main Sonarr's job ends
+    threads[""].join(5)
+    assert [d["id"] for d in queued_downloads(web)] == left
+    assert asyncio.run(web.v1_stop(SimpleNamespace(match_info={"run_id": left[0]}))).status == 200
+    assert store.get_job(batches["sonarr-4k"]).children[0].state == "cancelled"
 
 
 @pytest.mark.parametrize("ends", ["after", "during"])
@@ -10652,13 +10889,13 @@ def test_review_unqueue_does_store_work_off_the_event_loop(tmp_path, monkeypatch
     web = reloaded_web(tmp_path, monkeypatch)
     caller = threading.get_ident()
 
-    def take_out(episode_id):
+    def take_out(card_id):
         assert threading.get_ident() != caller
-        return {"episodeId": episode_id}
+        return {"id": card_id}
 
     monkeypatch.setattr(web.sonarr_sync, "take_out", take_out)
     monkeypatch.setattr(web.sonarr_sync, "cancel_queued", lambda card: None)
-    request = SimpleNamespace(match_info={"episode_id": "1"})
+    request = SimpleNamespace(match_info={"episode_id": "1"}, query={})
     assert asyncio.run(web.unqueue(request)).status == 200
 
 
@@ -11041,6 +11278,9 @@ def test_v1_audio_cancellation_dismisses_confirmation(tmp_path, monkeypatch, can
                     "id": "cancelled", "batch": batch, "episodeId": 1, "outcome": "cancelled", "ended": "2026-11-26"}))
                 assert (await client.delete(f"/api/jobs/{batch}")).status == 200
             else:
+                if cancel == "unqueue":  # another Sonarr's episode 1 asked for: the main Sonarr's question is not its
+                    assert (await client.post("/api/unqueue/1?sonarr=sonarr-4k")).status == 409
+                    assert store.get_job(batch).children[0].state == "waiting"
                 url = f"/api/jobs/{batch}/stop" if cancel == "stop" else "/api/unqueue/1"
                 assert (await client.post(url)).status == 200
             child = store.get_job(batch).children[0]
@@ -13539,7 +13779,7 @@ def test_cdm_api_masks_config_credentials_in_device_test_errors(tmp_path, monkey
     masked = (
         "Rejected [***] [***] [***]. Upstream rejected ***. "
         "Rejected *** with *** using *** *** *** *** https://***@cdm.invalid "
-        "for tv_sl3000 k19.prd v1.k19 at-1. GET https://cdm.invalid/playready?key=***."
+        "for tv_sl3000 k19.prd v1.k19 at-1. GET https://cdm.invalid/playready."
     )
     conf = tmp_path / "unshackle.yaml"
     prefix = "dl: {}\n---\n" if config_shape == "multiple" else ""
@@ -13638,18 +13878,19 @@ def test_cdm_api_masks_single_char_rotated_credentials(tmp_path, monkeypatch, so
 
 
 @pytest.mark.parametrize(("credential", "error", "masked"), [
-    ("q7", "GET https://[::1]/playready?key=%71%37.", "GET https://[::1]/playready?key=***."),
-    ("q7", "GET https://[::1]:8786/playready?key=%71%37.", "GET https://[::1]:8786/playready?key=***."),
+    ("q7", "GET https://[::1]/playready?key=%71%37.", "GET https://[::1]/playready."),
+    ("q7", "GET https://[::1]:8786/playready?key=%71%37.", "GET https://[::1]:8786/playready."),
     ("q7", "GET https://[::1]/%71%37/playready.", "GET https://[::1]/***/playready."),
     (
         "q7",
         "GET https://user:pass@[::1]/playready?key=%71%37.",
-        "GET https://***@[::1]/playready?key=***.",
+        "GET https://***@[::1]/playready.",
     ),
-    ("secret", "GET https://[::1]/playready?key=%73%65%63%72%65%74.", "GET https://[::1]/playready?key=***."),
-    ("q7", "[https://[::1]:8786/playready?key=%71%37]", "[https://[::1]:8786/playready?key=***]"),
-    ("q7", "[https://cdm.invalid/playready?key=%71%37].", "[https://cdm.invalid/playready?key=***]."),
-], ids=["query", "port", "path", "userinfo", "prose", "bracketed-ipv6", "bracketed-hostname"])
+    ("secret", "GET https://[::1]/playready?key=%73%65%63%72%65%74.", "GET https://[::1]/playready."),
+    ("q7", "GET https://cdm.invalid/playready?hdnea=fixture.", "GET https://cdm.invalid/playready."),
+    ("q7", "[https://[::1]:8786/playready?key=%71%37]", "[https://[::1]:8786/playready]"),
+    ("q7", "[https://cdm.invalid/playready?key=%71%37].", "[https://cdm.invalid/playready]."),
+], ids=["query", "port", "path", "userinfo", "prose", "signed", "bracketed-ipv6", "bracketed-hostname"])
 def test_cdm_api_masks_url_credentials_in_prose(tmp_path, monkeypatch, credential, error, masked):
     from aiohttp import web as aiohttp_web
     from aiohttp.test_utils import TestClient, TestServer
@@ -13695,14 +13936,14 @@ def test_cdm_diagnostic_paths_mask_short_credentials(tmp_path, monkeypatch, sour
     cdm.add(*paths[1:], "tv_sl3000.prd", b"PRD")
     error = (
         "Rejected [q4] [z82] [at]. Upstream rejected q4. "
-        "GET https://cdm.invalid/playready?key=q7. "
+        "GET https://cdm.invalid/playready?key=q7&hdnea=fixture. "
         "GET https://cdm.invalid/%61%74/?key=%71%37#%71%34! "
         "While testing for tv_sl3000 and /at/."
     )
     masked = (
         "Rejected [***] [***] [***]. Upstream rejected ***. "
-        "GET https://cdm.invalid/playready?key=***. "
-        "GET https://cdm.invalid/***/?key=***#***! "
+        "GET https://cdm.invalid/playready. "
+        "GET https://cdm.invalid/***/! "
         "While testing for tv_sl3000 and /***/."
     )
     monkeypatch.setattr(web, "cdm_paths", lambda: paths)

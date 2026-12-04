@@ -532,25 +532,46 @@ async function refreshBusy() {
 }
 async function refreshHealth(full = false) {
   if (document.hidden && !full) { clearTimeout(healthTimer); healthTimer = setTimeout(refreshHealth, 60000); return; }  // out of sight
-  const authentication = !full && (showingSettings("services") || showingSettings("unshackle")), seq = ++setupSeq;
-  try { renderHealth(await api(`/api/status${full ? "?full=1" : authentication ? "?auth=1" : ""}`), seq); } catch { /* the lights keep their last state */ }
+  const authentication = !full && (showingSettings("services") || showingSettings("unshackle"));
+  const seq = typeof setupSeq === "number" ? ++setupSeq : undefined;
+  const loadingEl = full && typeof $ === "function" ? $("#u-status > .loading:not([data-restarting])") : null;
+  try { renderHealth(await api(`/api/status${full ? "?full=1" : authentication ? "?auth=1" : ""}`), seq, full); }
+  catch {
+    if (loadingEl && (!("parentNode" in loadingEl) || loadingEl.parentNode === $("#u-status"))) {
+      $("#u-status").replaceChildren(failed("unshackle serve is unreachable", () => loadUnshackleStatus(true)));
+    }
+  }
   clearTimeout(healthTimer);  // after the await: calls that overlapped leave one loop, not one each
   healthTimer = setTimeout(refreshHealth, 60000);
 }
-function renderHealth(h, seq) {
+function renderHealth(h, seq, fromFull = false) {
   if (h.authentication) S.authentication = h.authentication;
   if (h.authentication_methods) S.authenticationMethods = h.authentication_methods;
-  if (h.authentication_setups) takeSetups(h.authentication_setups, seq);
+  if (h.authentication_setups && typeof takeSetups === "function") takeSetups(h.authentication_setups, seq);
   paintLights(h);
+  const wasDown = unshackleDetails?.ok === false;
   const detailed = h.unshackle && ("tools" in h.unshackle || h.unshackle.ok === false);
-  if (detailed) unshackleDetails = {
+  if (detailed || (fromFull && h.unshackle)) unshackleDetails = {
     ...h.unshackle,
     ...(!("tools" in h.unshackle) && unshackleDetails?.tools ? { tools: unshackleDetails.tools } : {}),
+    ...(!("caps" in h.unshackle) && unshackleDetails?.caps ? { caps: unshackleDetails.caps } : {}),
   };
   else if (h.unshackle && unshackleDetails) unshackleDetails = {
-    ...h.unshackle, ...(unshackleDetails.tools ? { tools: unshackleDetails.tools } : {}),
+    ...h.unshackle,
+    ...(unshackleDetails.tools ? { tools: unshackleDetails.tools } : {}),
+    ...(unshackleDetails.caps ? { caps: unshackleDetails.caps } : {}),
   };
-  if (detailed || h.authentication && unshackleDetails) renderUnshackleStatus(unshackleDetails);  // down: its actions and why
+  if (detailed || (fromFull && h.unshackle) || (wasDown && h.unshackle?.ok) || h.authentication && unshackleDetails) renderUnshackleStatus(unshackleDetails);  // down: its actions and why
+  else if (h.unshackle && typeof $ === "function" && $("#u-status > .failed")) {
+    unshackleDetails = { ...h.unshackle };
+    renderUnshackleStatus(unshackleDetails);
+  }
+  if (!fromFull && h.unshackle?.ok && (!unshackleDetails?.tools || !unshackleDetails?.caps)
+      && typeof loadUnshackleStatus === "function"
+      && typeof showingSettings === "function" && showingSettings("unshackle")
+      && !(typeof $ === "function" && $("#u-status > .loading"))) {
+    loadUnshackleStatus();
+  }
   if (h.authentication) renderServices();
   renderSonarrState(h.sonarr);
   renderUnshackleState(h.unshackle);

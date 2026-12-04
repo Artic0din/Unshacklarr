@@ -43,7 +43,7 @@ import yaml
 from aiohttp import web
 
 from unshacklarr import __version__, cdm, cookies, files, i18n, jobs, offsite, options, servicecheck
-from unshacklarr.files import CREDENTIALS, PRIVATE, no_credentials, read_json, write_atomic
+from unshacklarr.files import CREDENTIALS, PRIVATE, mask_credentials, no_credentials, read_json, strip_url_secrets, write_atomic
 from unshacklarr import sync as sonarr_sync  # the schedule shows the very downloads the sync will ask for
 from unshacklarr.backend import UnshackleError
 
@@ -1279,24 +1279,15 @@ def check_service(service: str, known: dict | None, where: str) -> list[dict] | 
     return known[service]
 
 
-SIGN_IN_OPTIONS = ("profile", "proxy", "no_proxy", "remote", "server")  # what picks the login and the server of a call
-
-
-def sign_in_params(dl: dict) -> dict:
-    """The download options a lookup on a service sends with it: its profile, proxy and server, nothing else."""
-    return {k: v for k, v in options.to_params(dl, options.dl_specs()).items() if k in SIGN_IN_OPTIONS}
-
-
 async def series_search(request):
     """A series looked up by name on its service, with its profile and proxy, for its URL; nothing downloaded."""
     body = await json_object(request)
     show, query = body.get("show") or {}, str(body.get("query") or "").strip()[:200]
     if not show.get("service") or not query:
         raise web.HTTPBadRequest(text="Pick a service and type a name first")
-    dl, _ = sonarr_sync.stacked(show, read_config())
-    params = sign_in_params(dl)
     try:
         backend = await asyncio.to_thread(sonarr_sync.backend_for, show["service"])
+        params = await asyncio.to_thread(sonarr_sync.sign_in_params, show, read_config(), backend)
         found = await asyncio.to_thread(backend.call, "POST", "/api/search", json={**params, "service": show["service"], "query": query})
     except UnshackleError as e:
         if re.search(r"not (supported|implemented)|NotImplemented", str(e), re.IGNORECASE):
@@ -2184,12 +2175,11 @@ def named_titles(links: list[dict], tmdb_id: int) -> list[dict]:
 def search_series_url(service: str, title: str, limited_raises: bool = False) -> str | None:
     """The series' address on its service when its search has exactly one result of that title. serve's limit
     raised when asked (a background pass then stops, rather than keep a search that was never made)."""
-    show = {"service": service}
-    dl, _ = sonarr_sync.stacked(show, read_config())
-    params = sign_in_params(dl)
     query = TITLE_QUALIFIER.sub("", title)
     try:
-        found = sonarr_sync.backend_for(service).call("POST", "/api/search", json={**params, "service": service, "query": query})
+        backend = sonarr_sync.backend_for(service)
+        params = sonarr_sync.sign_in_params({"service": service}, read_config(), backend)
+        found = backend.call("POST", "/api/search", json={**params, "service": service, "query": query})
     except UnshackleError as e:
         if limited_raises and getattr(e, "retry_after", 0):
             raise
@@ -3945,8 +3935,8 @@ async def stop_job(request):
     if not BATCH_ID.fullmatch(batch):
         raise web.HTTPBadRequest(text=UNKNOWN_JOB)
     await asyncio.to_thread(sonarr_sync.pause_job, batch, True)
-    for episode_id, card in list(sonarr_sync.waiting.items()):
-        if card.get("batch") == batch and (taken := await asyncio.to_thread(sonarr_sync.take_out, episode_id)):
+    for card_id, card in list(sonarr_sync.waiting.items()):
+        if card.get("batch") == batch and (taken := await asyncio.to_thread(sonarr_sync.take_out, card_id)):
             await asyncio.to_thread(sonarr_sync.cancel_queued, taken)
     cancelled = 0
     active_attempts: set[str] = set()
@@ -4071,11 +4061,11 @@ def unqueue_audio_question(episode_id: int) -> bool:
 
 
 async def unqueue(request):
-    """Take an episode out of its job's queue: it is skipped when its turn comes."""
-    episode_id = int(request.match_info["episode_id"])
-    card = await asyncio.to_thread(sonarr_sync.take_out, episode_id)
+    """Take an episode out of its job's queue: it is skipped when its turn comes. ?sonarr=: another Sonarr's episode."""
+    episode_id, sonarr = int(request.match_info["episode_id"]), request.query.get("sonarr", "")
+    card = await asyncio.to_thread(sonarr_sync.take_out, sonarr_sync.queued_id(sonarr, episode_id))
     if card is None:
-        if not await asyncio.to_thread(unqueue_audio_question, episode_id):
+        if sonarr or not await asyncio.to_thread(unqueue_audio_question, episode_id):  # audio questions are the main Sonarr's
             raise web.HTTPConflict(text="This episode has already started")
     else:
         await asyncio.to_thread(sonarr_sync.cancel_queued, card)
@@ -5072,12 +5062,27 @@ def tmdb_episodes(tmdb_id: int) -> list[dict]:
     return list(episodes.values())
 
 
+NUMBER_WORDS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+                "seventeen eighteen nineteen twenty").split()
+TENS_WORDS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+PART_WORDS = {**{numeral: str(n) for n, numeral in enumerate(
+    "i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx".split(), 1)},
+    **{word: str(n) for n, word in enumerate(NUMBER_WORDS, 1)},
+    **{word: str(n) for word, n in TENS_WORDS.items()}}
+COMPOUND_PART = re.compile(
+    rf"\b(?:part|pt)(?:\.?\s+|[\s:.-]+)({'|'.join(TENS_WORDS)})(?:[ \t]+|-)({'|'.join(NUMBER_WORDS[:9])})\b")
+PART_NUMBER = re.compile(
+    rf"\b(?:part|pt) (\d+|{'|'.join(sorted(PART_WORDS, key=len, reverse=True))})\b")
+
+
 def plain_title(text: str) -> str:
     """A title to compare: no accents, case, punctuation or "(1/2)"; TVDB's part "(2)" as the services write it, "part 2"
-    (one or two digits: "Special (2023)" is a year, left as it is)."""
+    (one or two digits: "Special (2023)" is a year, left as it is), and so "Pt II", "Part II", or "Part Two" too (not "Malcolm X")."""
     text = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
     text = re.sub(r"\(\s*(\d{1,2})\s*\)\s*$", r" part \1", re.sub(r"\(\s*\d+\s*/\s*\d+\s*\)", "", text).rstrip())
-    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+    text = COMPOUND_PART.sub(lambda m: f"part {TENS_WORDS[m[1]] + NUMBER_WORDS.index(m[2]) + 1}", text)
+    text = re.sub(r"[^a-z0-9]+", " ", text).strip()
+    return PART_NUMBER.sub(lambda m: f"part {PART_WORDS.get(m[1], m[1])}", text)
 
 
 GENERIC_TITLE = re.compile(r"(tba|tbd|tbc|episode|episodio|folge|aflevering|emission)( \d+)?")  # MyTF1's "Émission 7" too
@@ -5103,8 +5108,9 @@ PART_MARKER = re.compile(r"\(\s*\d+\s*/\s*\d+\s*\)")  # "(1 / 2)": a part of an 
 def first_story(text: str | None) -> str:
     """The first of the stories a title joins with "/", plain: 9Now's "Ep 166 Pretty Little Penny/Passed in Not
     Passed Out" is "pretty little penny"; "" for a title of one story ("24/7" and "(1/2)" join none)."""
-    stories = re.split(r"(?<!\d)/(?!\d)", text or "")
-    return usable_title(stories[0]) if len(stories) > 1 else ""
+    marked = PART_MARKER.sub(lambda m: m[0].replace("/", "\0"), text or "")
+    parts = re.split(r"(?<!\d)/|/(?!\d)", marked)
+    return usable_title(parts[0].replace("\0", "/")) if len(parts) > 1 else ""
 
 
 def stories(text: str | None) -> tuple[str, ...]:
@@ -5158,8 +5164,6 @@ def tvdb_titles(tvdb_id: int) -> dict[str, str]:
 
 
 TITLE_NUMBER = re.compile(r"(?:^|\D)(\d+)$")  # a plain title's last number: "… part 2", "… episode 2", "… 2"
-NUMBER_WORDS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
-                "seventeen eighteen nineteen twenty").split()
 # "… part two" ends a number too; after a tens word ("twenty one", 21) it is no number of its own
 TITLE_NUMBER_WORD = re.compile(rf"(?:^|\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety) | )({'|'.join(NUMBER_WORDS)})$")
 
@@ -5169,6 +5173,8 @@ def same_title(a: str, b: str) -> bool:
     """Two plain titles naming the same episode: a longer one when close (accents, a typo) or one holds the
     other; a short one (a country, under 8 letters) when the same, or spelt alike from the same start (Serbie,
     Serbia) but never merely close (Mali, Malibu; Chili, Chine)."""
+    if parts_conflict(a, b):
+        return False
     numbers = [last_number(a), last_number(b)]
     if None not in numbers and numbers[0] != numbers[1]:
         # "the ambush part 1" is never "the ambush part 2", nor "rape on trial episode 1" "… episode 2" (0.96
@@ -5214,7 +5220,10 @@ def same_stories(a: tuple[str, ...], b: tuple[str, ...], like) -> bool:
 
 def spelt_alike(a: str, b: str) -> bool:
     """Two stories that are one once their spaces are set aside: "runaround" is "the run around"."""
-    return same_title(a, b) or last_number(a) == last_number(b) and same_title(a.replace(" ", ""), b.replace(" ", ""))
+    return same_title(a, b) or (
+        not parts_conflict(a, b) and last_number(a) == last_number(b)
+        and same_title(a.replace(" ", ""), b.replace(" ", ""))
+    )
 
 
 def not_another(a: str, b: str) -> bool:
@@ -5225,7 +5234,7 @@ def not_another(a: str, b: str) -> bool:
     if same_title(a, b) or spelt_alike(a, b):
         return True
     few, many = sorted((a.split(), b.split()), key=len)
-    return bool(few) and last_number(a) == last_number(b) and few in (many[:len(few)], many[-len(few):])
+    return bool(few) and not parts_conflict(a, b) and last_number(a) == last_number(b) and few in (many[:len(few)], many[-len(few):])
 
 
 @functools.lru_cache(maxsize=1 << 14)
@@ -5233,11 +5242,28 @@ def letters(title: str) -> collections.Counter:
     return collections.Counter(title)
 
 
+PART_IN_TITLE = re.compile(r"\bpart (\d+)\b")
+
+
+@functools.lru_cache(maxsize=1 << 14)
+def part_numbers(title: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in PART_IN_TITLE.findall(title))
+
+
+def parts_conflict(a: str, b: str) -> bool:
+    pa, pb = part_numbers(a), part_numbers(b)
+    if not (pa and pb):
+        return False
+    return pa != pb if len(pa) == len(pb) else not (set(pa) & set(pb))
+
+
 @functools.lru_cache(maxsize=1 << 14)
 def last_number(title: str) -> int | None:
     if m := TITLE_NUMBER.search(title):
         return int(m[1])
-    return NUMBER_WORDS.index(m[2]) + 1 if (m := TITLE_NUMBER_WORD.search(title)) and not m[1] else None
+    if (m := TITLE_NUMBER_WORD.search(title)) and not m[1]:
+        return NUMBER_WORDS.index(m[2]) + 1
+    return None
 
 
 def titles_of(sonarr_eps: list[dict], tmdb_eps: list[dict], own: bool = True, plain=usable_title) -> dict[int, set]:
@@ -5311,7 +5337,15 @@ def match_by_title(service_eps: list[dict], sonarr_eps: list[dict], tmdb_eps: li
         return found
 
     listed = [(t, name) for t in service_eps if (name := usable_title(t.get("name"))) and len(keys_by_name[name]) == 1]
-    fits = [[(other, id_) for other, id_ in named if same_title(name, other)] for _, name in listed]
+
+    def fits_title(t: dict, name: str) -> list[tuple[str, int]]:
+        hits = [(other, id_) for other, id_ in named if same_title(name, other)]
+        if (first := first_story(t.get("name"))) and len(first) >= 8 and last_number(first) != last_number(name):
+            seen = {id_ for _, id_ in hits}
+            hits.extend((other, id_) for other, id_ in named if other == first and id_ not in seen and not elsewhere(id_, name))
+        return hits
+
+    fits = [fits_title(t, name) for t, name in listed]
     whole = [one_of(t, name, {id_ for _, id_ in hits}) for (t, name), hits in zip(listed, fits)]
     matches = agreed(found_in((t, ids) for (t, _), ids in zip(listed, whole)))
     # Left over: Sonarr's title as the last part of the service's ("Brazil" for iPlayer's "Investigates: Sex in
@@ -5367,11 +5401,9 @@ def match_by_title(service_eps: list[dict], sonarr_eps: list[dict], tmdb_eps: li
 
 def list_titles(show: dict) -> list[dict]:
     """The series' titles on its service, with its profile, proxy and service options: nothing downloaded."""
-    dl, own = sonarr_sync.stacked(show, read_config())
-    params = sign_in_params(dl)
-    if service := options.to_params(own, options.service_specs(sonarr_sync.service_entry(show["service"]))):
-        params["service_params"] = service
-    return sonarr_sync.backend_for(show["service"]).call("POST", "/api/list-titles", json={**params, "service": show["service"], "title_id": str(show["title"])})["titles"]
+    backend = sonarr_sync.backend_for(show["service"])
+    params = sonarr_sync.serve_params(show, read_config(), backend)
+    return backend.call("POST", "/api/list-titles", json={**params, "service": show["service"], "title_id": str(show["title"])})["titles"]
 
 
 SEASON_MAP_FROM = 3  # episodes listed, at least, for a season map to be suggested
@@ -5419,10 +5451,10 @@ def season_stem(titles: list) -> str:
 def page_of_season(show: dict, name: str, aired: int) -> dict | None:
     """A show of its own on the series' service for one of its seasons: one search result of that very name, not the
     series' own page, whose listing holds at least half of the season's aired episodes in one of its seasons."""
-    dl, _ = sonarr_sync.stacked(show, read_config())  # as search_series_url: the series' profile and proxy
-    params = sign_in_params(dl)
     try:
-        found = sonarr_sync.backend_for(show["service"]).call("POST", "/api/search", json={**params, "service": show["service"], "query": name})
+        backend = sonarr_sync.backend_for(show["service"])
+        params = sonarr_sync.sign_in_params(show, read_config(), backend)
+        found = backend.call("POST", "/api/search", json={**params, "service": show["service"], "query": name})
     except UnshackleError as e:
         print(f"Search {show['service']} for {name!r}: {no_credentials(e)}", flush=True)
         return None
@@ -7343,8 +7375,9 @@ def mask_passwords(text: str) -> str:
 
 
 def scrubbed(text: str, hosts: set[str] = frozenset()) -> str:
-    text = no_credentials(mask_passwords(text))  # mask_passwords first, while a password that took a ? or # can still be seen
+    text = mask_credentials(mask_passwords(text))  # mask_passwords first, while a password that took a ? or # can still be seen
     text = SECRET_LIKE[0][0].sub(SECRET_LIKE[0][1], text)  # URL queries first: an address in a URL's path takes its "//"
+    text = strip_url_secrets(text, query_placeholder="?…")
     text = SECRET_LIKE[-1][0].sub(SECRET_LIKE[-1][1], text)  # then e-mail addresses: masking their domain would leave the name
     for host in sorted(hosts, key=len, reverse=True):  # before the token rule: a long host label would hide the rest
         name = re.escape(host)
@@ -7739,7 +7772,8 @@ async def runs(request):
         if not sonarr_sync.EpisodeRun.active and not sonarr_sync.waiting:
             return web.json_response([])
         return web.json_response(await asyncio.to_thread(live_run_cards))
-    cards = await asyncio.to_thread(run_cards) if sonarr_sync.RUNS_DIR.exists() else []
+    cards = (await asyncio.to_thread(run_cards)
+             if sonarr_sync.RUNS_DIR.exists() or sonarr_sync.waiting or sonarr_sync.EpisodeRun.active else [])
     if request.query.get("live"):
         cards = [c for c in cards if c.get("outcome") == "running"]
     return web.json_response(cards)
@@ -8241,8 +8275,9 @@ async def v1_start_download(request):
 
 async def v1_stop(request):
     """Stop a download: one running is cancelled, one still queued leaves the queue."""
-    if m := re.fullmatch(r"waiting-(\d+)", request.match_info["run_id"]):
-        card = await asyncio.to_thread(sonarr_sync.take_out, int(m[1]))
+    if m := re.fullmatch(r"waiting-(?:([0-9a-f]+)-)?(\d+)", run_id := request.match_info["run_id"]):  # a queued card (queued_id)
+        card_id = f"waiting-{m.group(1)}-{int(m.group(2))}" if m.group(1) else f"waiting-{int(m.group(2))}"
+        card = await asyncio.to_thread(sonarr_sync.take_out, card_id)
         if card is None:
             raise web.HTTPConflict(text="This download has already started")
         await asyncio.to_thread(sonarr_sync.cancel_queued, card)
