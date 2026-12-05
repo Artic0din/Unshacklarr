@@ -3439,6 +3439,23 @@ def test_the_import_map_sends_every_script_to_its_current_version(tmp_path, monk
                        "/js/series.js": f"/js/series.js?v={version['series.js']}"}
 
 
+def test_the_retired_service_worker_is_served_before_login(tmp_path, monkeypatch):
+    from aiohttp.test_utils import TestClient, TestServer
+    monkeypatch.setenv("UNSHACKLARR_DATA", str(tmp_path))
+    import unshacklarr.sync
+    import unshacklarr.web
+    importlib.reload(unshacklarr.sync)
+    web = importlib.reload(unshacklarr.web)
+    web.reset_password("a-password")  # set up: anything not open now needs a session
+
+    async def go():
+        async with TestClient(TestServer(web.app)) as client:
+            r = await client.get("/sw.js")
+            return r.status, r.content_type, await r.read()
+
+    assert asyncio.run(go()) == (200, "text/javascript", (STATIC / "sw.js").read_bytes())
+
+
 def test_the_settings_are_backed_up_and_restored_but_never_the_password(tmp_path, monkeypatch):
     import asyncio
     import yaml
