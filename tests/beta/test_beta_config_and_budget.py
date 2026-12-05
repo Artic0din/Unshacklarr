@@ -11,17 +11,14 @@ import pytest
 from playwright.sync_api import Page, expect
 
 import unshacklarr
-from beta_harness import DROPPED_BY_THE_SERVER, MOVED_DOWNLOADS, NOT_BUILT_YET, configured, leaves, rich, wait_until
+from beta_harness import (DROPPED_BY_THE_SERVER, MOVED_DOWNLOADS, NOT_BUILT_YET, PASTED_TITLE, configured, leaves, rich,
+                          wait_until)
 
 STATIC = Path(unshacklarr.__file__).parent / "static"
 OWN_CODE = {".html", ".css", ".js", ".json"}  # as #447 counts; the catalogs it deletes count until then
 MAX_LINES = 1_800
 MAX_LINE_LENGTH = 200  # longer: minified, which would count a whole bundle as one line
 MAX_FIRST_LOAD = 100 * 1024
-
-
-def saved(server, before: int) -> bool:
-    return (server.data / "config.yaml").stat().st_mtime_ns != before
 
 
 def rich_install(downstream, tmp_path, page: Page):
@@ -44,13 +41,16 @@ def assert_no_key_lost(server, kept: dict) -> None:
 @pytest.mark.xfail(strict=True, raises=NOT_BUILT_YET, reason="#451 delivers the series save")
 def test_saving_a_series_loses_no_key(downstream, tmp_path, page: Page):
     server, kept = rich_install(downstream, tmp_path, page)
+    changed = ("series", 900001, "title")
     expect(page.get_by_role("heading", name="Managed", exact=True)).to_be_visible()  # the new UI's Series screen first
     page.get_by_role("link", name=re.compile("Harbor Lights")).click()
-    before = (tmp_path / "config.yaml").stat().st_mtime_ns
-    page.get_by_role("button", name=re.compile("^Service")).click()
-    page.get_by_role("option", name=re.compile("ATVP|Apple TV")).click()
-    page.get_by_role("button", name=re.compile("^(Save|Manage Series)$")).click()
-    wait_until(lambda: saved(server, before))
+    page.get_by_role("link", name=re.compile("ATVP|Apple TV")).click()  # its service, set up again
+    expect(page.get_by_label("Series")).to_have_value(kept.pop(changed))
+    page.get_by_label("Series").fill(PASTED_TITLE)
+    page.get_by_role("button", name="Check").click()
+    expect(page.get_by_text(re.compile(r"\d+ episodes"))).to_be_visible()  # what the probe found
+    page.get_by_role("button", name="Save").click()
+    wait_until(lambda: leaves(server.config())[changed] == PASTED_TITLE)
     assert_no_key_lost(server, kept)
 
 
@@ -58,7 +58,7 @@ def test_saving_a_series_loses_no_key(downstream, tmp_path, page: Page):
 def test_saving_settings_loses_no_key(downstream, tmp_path, page: Page):
     server, kept = rich_install(downstream, tmp_path, page)
     changed = ("settings", "sonarr_downloads")
-    page.get_by_role("navigation").get_by_role("link", name="Settings", exact=True).click()
+    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Settings\b")).click()
     sonarr = page.get_by_role("region", name="Sonarr")
     expect(sonarr.get_by_label("Downloads Folder")).to_have_value(kept.pop(changed))  # the new UI's Settings screen
     sonarr.get_by_label("Downloads Folder").fill(MOVED_DOWNLOADS)
@@ -88,7 +88,7 @@ def test_the_first_load_is_at_most_100_kb(downstream, tmp_path, page: Page):
             if r.url.startswith(server.url) and not urlsplit(r.url).path.startswith("/api/") else None)
     page.goto(server.url, wait_until="load")
     # the new UI drawn, not an empty page: its sections, which the shell (#449) brings before any screen
-    expect(page.get_by_role("navigation").get_by_role("link", name="Series", exact=True)).to_be_visible()
+    expect(page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Downloads\b"))).to_be_visible()
     failed = {path: r.status for path, r in list(sizes.items()) if not r.ok}
     assert not failed, f"not loaded: {failed}"
     total = {path: len(r.body()) for path, r in list(sizes.items())}  # decoded: what the browser has to parse

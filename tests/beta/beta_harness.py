@@ -25,6 +25,7 @@ UNSHACKLE_KEY = "unshackle-key-for-the-beta-tests-0001"
 PASSWORD = "beta-password"
 SETUP_CODE = "beta-setup-code"
 SONARR_DOWNLOADS = "/downloads"  # the downloads folder as Sonarr sees it
+PASTED_TITLE = "harbor-lights"  # what a series save changes Harbor Lights' page to: the service's own id for it
 MOVED_DOWNLOADS = "/library/downloads"  # what a Settings save changes it to: Save may be off until something changed
 HEADERS = {"X-Unshackle": "1"}  # what every write from the page sends
 API_KEY = re.compile(r"^[A-Za-z0-9_-]{43}$")  # a new API key: secrets.token_urlsafe(32)
@@ -86,10 +87,12 @@ class FakeSonarr:
     def seen(self, path: str) -> Path:
         return self.downloads / path.removeprefix(f"{SONARR_DOWNLOADS}/")
 
-    def request(self, method: str, url: str, params=None, json=None, **_):
+    def request(self, method: str, url: str, params=None, json=None, headers=None, **_):
         """requests.Session.request, as requests.get and requests.post call it (method and url by keyword)."""
         if not url.startswith(f"{SONARR_URL}/api/v5/"):
             raise requests.ConnectionError(f"offline: no {url} in the beta tests")
+        if (headers or {}).get("X-Api-Key") != SONARR_KEY:  # a masked key sent back by the page is refused, as Sonarr does
+            return response(url, {"message": "Unauthorized"}, 401)
         parts = urlsplit(url)
         path = parts.path.removeprefix("/api/v5/")
         params = {**{k: v[0] for k, v in parse_qs(parts.query).items()}, **(params or {})}
@@ -172,7 +175,7 @@ class FakeUnshackle:
             return {"titles": [{"type": "episode", "season": season, "number": n, "name": f"Episode {n}", "series_title": title}
                                for n, days in enumerate(AIRED_DAYS_AGO, 1) if days > 0]}
         if (method, path) == ("POST", "/api/list-tracks"):
-            return {"video": [{"codec": "H.264", "range": "SDR", "width": 1920, "height": 1080}],
+            return {"video": [{"codec": "AVC", "range": "SDR", "width": 1920, "height": 1080}],
                     "audio": [{"language": "en"}], "subtitles": [{"language": "en"}]}
         if (method, path) == ("POST", "/api/download"):
             job_id = uuid.uuid4().hex
@@ -286,7 +289,8 @@ WAITING_TO_DELETE = "unshackle-900001-S01E01"
 
 
 def seed_downloads(data: Path) -> None:
-    """A failed download in the history (with its log) and two episodes waiting in the downloads folder."""
+    """A failed download in the history (with its log) and two episodes waiting in the downloads folder, each with
+    the run that left it there: what waits is named by its last run's series."""
     runs = data / "runs"
     runs.mkdir(exist_ok=True)
     started = NOW - timedelta(hours=2)
@@ -295,7 +299,12 @@ def seed_downloads(data: Path) -> None:
         "started": started.isoformat(), "ended": (started + timedelta(minutes=1)).isoformat(), "outcome": "failed",
         "episodeId": 1003, "step": "done", "tracks": [], "cause": "session expired", "detail": "", "attempts": 1}))
     (runs / f"{FAILED_RUN}.log").write_text(FAILED_LOG)
-    for folder in (WAITING_TO_IMPORT, WAITING_TO_DELETE):
+    for n, folder in enumerate((WAITING_TO_IMPORT, WAITING_TO_DELETE), 1):
+        kept = f"{started:%Y%m%d-%H%M%S}-00000{n}-900001-{folder[-6:]}"  # of today: the sync clears old runs away
+        (runs / f"{kept}.json").write_text(json.dumps({
+            "id": kept, "series": "Harbor Lights", "tvdbId": 900001, "sxxeyy": folder[-6:], "service": "ATVP", "kind": "auto",
+            "started": started.isoformat(), "ended": (started + timedelta(minutes=n)).isoformat(), "outcome": "kept",
+            "step": "done", "tracks": [], "cause": "Download only: not imported", "detail": "", "attempts": 1}))
         waiting = data / "downloads" / folder
         waiting.mkdir(parents=True)
         (waiting / f"Harbor.Lights.{folder[-6:]}.1080p.WEB-DL.mkv").write_bytes(bytes(4096))

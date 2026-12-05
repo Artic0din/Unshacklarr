@@ -6,7 +6,8 @@ through, and asserts the same server effect: what a pending test waits on is sho
 import yaml
 
 from beta_harness import (API_KEY, CONNECTIONS, DROPPED_BY_THE_SERVER, FAILED_LOG, FAILED_RUN, HEADERS, JOB_PROMPT,
-                          MOVED_DOWNLOADS, PASSWORD, SETUP_CODE, SIGN_IN_PROMPT, SONARR_DOWNLOADS, SONARR_URL,
+                          MOVED_DOWNLOADS, PASTED_TITLE, PASSWORD, SETUP_CODE, SIGN_IN_PROMPT, SONARR_DOWNLOADS, SONARR_KEY,
+                          SONARR_URL,
                           UNSHACKLE_KEY, UNSHACKLE_URL, WAITING_TO_DELETE, WAITING_TO_IMPORT, configured, connections,
                           jobs_for, leaves, rich, save_config, seed_downloads, wait_until)
 
@@ -17,7 +18,9 @@ def test_the_app_runs_offline_against_the_fakes(downstream, tmp_path, page):
     state = page.request.get(f"{server.url}/api/state").json()
     assert {s["title"] for s in state["series"]} >= {"Harbor Lights", "The Long Field"}  # from the fake Sonarr
 
-    # path 4: the Episodes screen's download reaches the fake Unshackle for the episode asked
+    # path 4: the Episodes screen lists the series' episodes, and its download reaches the fake Unshackle for the one asked
+    r = page.request.get(f"{server.url}/api/series/1/episodes")
+    assert r.ok and "1003" in r.text(), r.text()
     r = page.request.post(f"{server.url}/api/download", data={"episodeIds": [1003]}, headers=HEADERS)
     assert r.ok, r.text()
     wait_until(lambda: jobs_for(server, "S01E03"), 15)
@@ -30,6 +33,11 @@ def test_the_app_runs_offline_against_the_fakes(downstream, tmp_path, page):
 
 def test_path_1_and_2_setup_and_sign_in(downstream, page):
     server = downstream(env={"SONARR_URL": SONARR_URL, "UNSHACKLE_URL": UNSHACKLE_URL})
+    first = page.request.get(f"{server.url}/api/session").json()
+    assert (first["configured"], first["logged_in"]) == (False, False)  # the setup first
+    r = page.request.post(f"{server.url}/api/sonarr/test", headers=HEADERS,
+                          data={"setup_code": SETUP_CODE, "sonarr_url": SONARR_URL, "sonarr_api_key": SONARR_KEY})
+    assert r.ok, r.text()  # Connected, before there is a password
     found = page.request.post(f"{server.url}/api/setup/found", data={"setup_code": SETUP_CODE}, headers=HEADERS).json()
     assert (found["sonarr_url"], found["unshackle_url"]) == (SONARR_URL, UNSHACKLE_URL)  # prefilled
     r = page.request.post(f"{server.url}/api/setup", headers=HEADERS, data={
@@ -61,6 +69,9 @@ def test_path_3_series(downstream, tmp_path, page):
     server = downstream(configured(tmp_path))
     server.log_in(page)
     long_field = {"service": "ATVP", "title": "https://tv.apple.com/show/the-long-field"}
+    r = page.request.post(f"{server.url}/api/series/search", headers=HEADERS,
+                          data={"show": {"service": "ATVP"}, "query": "The Long Field"})
+    assert r.ok and long_field["title"] in r.text(), r.text()  # the result the page offers to pick
     r = page.request.post(f"{server.url}/api/probe", headers=HEADERS,
                           data={"show": long_field, "seriesId": 2, "title": "The Long Field", "tvdbId": 900002})
     assert r.ok, r.text()
@@ -135,8 +146,9 @@ def test_path_5_downloads(downstream, tmp_path, page):
     assert not paused()
 
     # what waits in the downloads folder: one imported into Sonarr, one deleted
-    folders = {item["folder"] for item in page.request.get(f"{server.url}/api/leftovers").json()["items"]}
-    assert folders == {WAITING_TO_IMPORT, WAITING_TO_DELETE}
+    left = page.request.get(f"{server.url}/api/leftovers").json()["items"]
+    assert {(item["folder"], item["series"]) for item in left} == {  # named, as the buttons of path 5 name them
+        (WAITING_TO_IMPORT, "Harbor Lights"), (WAITING_TO_DELETE, "Harbor Lights")}
     r = page.request.post(f"{server.url}/api/leftovers/import", data={"folder": WAITING_TO_IMPORT}, headers=HEADERS)
     assert r.ok, r.text()
     assert not (tmp_path / "downloads" / WAITING_TO_IMPORT).exists()
@@ -179,7 +191,10 @@ def test_path_6_services(downstream, tmp_path, page):
     assert checked()["services"]["ATVP"]["ok"] is True, checked()  # Passed
 
     server.web.UNSHACKLE.proxy_refused = "2026-12-01T00:00:00+00:00"  # serve refused its proxies to this key
+    refused = lambda: page.request.get(f"{server.url}/api/status?auth=1").json()["unshackle"].get("proxy_refused")  # noqa: E731
+    assert refused()  # what the Services screen reads to offer Allow
     assert page.request.post(f"{server.url}/api/unshackle/allow-proxies", headers=HEADERS).ok
+    assert not refused()
     assert "server_proxy: true" in (tmp_path / "unshackle" / "unshackle.yaml").read_text()
 
 
@@ -213,10 +228,11 @@ def test_path_7_settings(downstream, tmp_path, page):
 def test_saving_a_series_then_settings_loses_no_key(downstream, tmp_path, page):
     server = downstream(rich(tmp_path))
     expected = {p: v for p, v in leaves(server.config()).items() if p[:2] not in DROPPED_BY_THE_SERVER and p[0] != "auth"}
-    expected["settings", "sonarr_downloads"] = MOVED_DOWNLOADS  # the one change the settings save makes
+    expected["series", 900001, "title"] = PASTED_TITLE  # the one change each save makes
+    expected["settings", "sonarr_downloads"] = MOVED_DOWNLOADS
     server.log_in(page)
     config = page.request.get(f"{server.url}/api/state").json()["config"]
-    r = save_config(page, server.url, {"series:900001": config["series"]["900001"]})  # unchanged, as the page has it
+    r = save_config(page, server.url, {"series:900001": {**config["series"]["900001"], "title": PASTED_TITLE}})
     assert r.ok, r.text()
     r = save_config(page, server.url, {"settings": {**config["settings"], "sonarr_downloads": MOVED_DOWNLOADS}})
     assert r.ok, r.text()

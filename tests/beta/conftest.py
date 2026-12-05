@@ -14,6 +14,7 @@ import requests
 import yaml
 from aiohttp import web as aioweb
 from playwright.sync_api import Page, expect
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 import beta_harness as harness
 import unshacklarr.backend
@@ -52,9 +53,12 @@ class Server:
 
     def log_in(self, page: Page) -> None:
         """Signed in through the API: the browser context keeps the session cookie."""
-        r = page.request.post(f"{self.url}/api/login", data=json.dumps({"password": harness.PASSWORD}),
-                              headers={"X-Unshackle": "1", "Content-Type": "application/json"})
-        if not r.ok:  # not an assert: the xfail of a path not built yet must not hide a login that broke
+        try:  # not an assert, nor Playwright's timeout: the xfail of a path not built yet must not hide a login that broke
+            r = page.request.post(f"{self.url}/api/login", data=json.dumps({"password": harness.PASSWORD}),
+                                  headers={"X-Unshackle": "1", "Content-Type": "application/json"})
+        except PlaywrightTimeoutError as error:
+            raise RuntimeError(str(error)) from error
+        if not r.ok:
             raise RuntimeError(r.text())
 
 
@@ -118,9 +122,13 @@ def downstream(tmp_path, monkeypatch):
         return servers[-1]
 
     def idle(server: Server) -> bool:
+        sync = unshacklarr.sync
+        sync.paused_jobs.clear()  # a job a test left paused would hold its next episode, and its thread, for good
+        sync.pause_all_active = False
         for job in server.unshackle.jobs.values():
             job["status"] = "cancelled"
-        return not (server.web.running() or unshacklarr.sync.running_jobs or unshacklarr.sync.EpisodeRun.active)
+        return not (server.web.running() or sync.running_jobs or sync.EpisodeRun.active
+                    or server.web.servicecheck.state()["running"])  # servicecheck is not loaded again each test
 
     yield start
     for server in servers:  # a download left running would write its end into the next test's data folder

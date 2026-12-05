@@ -23,7 +23,7 @@ def pending(issue: int, what: str):
 
 def nav(page: Page, name: str):
     """The app's sections: a tab bar at 390px, a sidebar at 1280px, the same links in both."""
-    return page.get_by_role("navigation").get_by_role("link", name=name, exact=True)
+    return page.get_by_role("navigation").get_by_role("link", name=re.compile(rf"^{name}\b"))  # a count may follow
 
 
 def heading(page: Page, name: str):
@@ -169,8 +169,10 @@ def test_5_downloads(downstream, tmp_path, screen):
     wait_until(lambda: "123456" in server.unshackle.answers, 15)
     screen.get_by_role("button", name=re.compile("Stop Harbor Lights S01E04")).click()
     wait_until(lambda: jobs_for(server, "S01E04")[0]["status"] == "cancelled", 15)
+    wait_until(lambda: not [run for run in runs() if run["outcome"] == "running"], 15)  # its run over too
     screen.get_by_role("button", name=re.compile("Retry Harbor Lights S01E03")).click()
     wait_until(lambda: jobs_for(server, "S01E03"), 15)
+    expect(screen.get_by_role("textbox", name=JOB_PROMPT)).to_be_visible()  # the page shows it running, not queued
     screen.get_by_role("button", name=re.compile("Stop Harbor Lights S01E03")).click()
     wait_until(lambda: jobs_for(server, "S01E03")[0]["status"] == "cancelled", 15)
     wait_until(lambda: not [run for run in runs() if run["outcome"] == "running"], 15)  # its job over too
@@ -183,6 +185,7 @@ def test_5_downloads(downstream, tmp_path, screen):
     paused = lambda: [run for run in runs() if run.get("batch") == batch and run.get("waiting") and run.get("paused")]  # noqa: E731
     assert screen.request.post(f"{server.url}/api/jobs/{batch}/pause", headers=HEADERS).ok
     assert paused()
+    screen.reload()  # paused behind the page's back: /api/runs/live says nothing of an episode that only waits
     screen.get_by_role("button", name=re.compile("Stop Harbor Lights S01E03")).click()
     wait_until(lambda: jobs_for(server, "S01E03")[-1]["status"] == "cancelled", 15)
     held = len(jobs_for(server, "S01E04"))
@@ -226,8 +229,8 @@ def test_6_services(downstream, tmp_path, screen):
     expect(screen.get_by_role("dialog").get_by_label(SIGN_IN_PROMPT)).to_be_visible()
     screen.get_by_role("dialog").get_by_role("button", name="Cancel").click()
     wait_until(lambda: not server.unshackle.sessions, 15)
-    apple.get_by_role("button", name="Check").click()
-    expect(apple.get_by_text("Passed")).to_be_visible()
+    screen.get_by_role("button", name="Check All").click()  # POST /api/service-checks checks every service
+    expect(apple.get_by_text("Passed")).to_be_visible(timeout=10_000)  # a check takes the server a few seconds
     screen.get_by_role("button", name="Allow").click()  # Unshackle's own proxies
     wait_until(lambda: "server_proxy: true" in (tmp_path / "unshackle" / "unshackle.yaml").read_text())
     assert_accessible(screen)
@@ -251,6 +254,7 @@ def test_7_settings(downstream, tmp_path, screen):
     screen.get_by_role("dialog").get_by_label("Current Password").fill(PASSWORD)
     screen.get_by_role("dialog").get_by_label("New Password").fill("a-new-beta-password")
     screen.get_by_role("dialog").get_by_role("button", name="Save").click()
+    expect(screen.get_by_role("dialog")).to_be_hidden()  # saved, and the session renewed, before the next dialog
     screen.get_by_role("button", name="New API Key").click()
     screen.get_by_role("dialog").get_by_label("Password").fill("a-new-beta-password")
     screen.get_by_role("dialog").get_by_role("button", name="Create").click()
