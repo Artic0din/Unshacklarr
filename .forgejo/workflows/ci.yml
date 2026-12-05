@@ -27,7 +27,7 @@ jobs:
 
   image:
     needs: test
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/beta-ui-rebuild' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: docker
     env:
       REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
@@ -53,6 +53,7 @@ jobs:
           echo "$REGISTRY_TOKEN" | $docker login "$host" -u "$GITHUB_ACTOR" --password-stdin
           case "$GITHUB_REF" in
             refs/tags/v*) tags="${GITHUB_REF#refs/tags/v}" ;;  # a release: its version only
+            refs/heads/feat/beta-ui-rebuild) tags="beta ${GITHUB_SHA::12}" ;;  # the beta UI: never :latest
             *) tags="latest ${GITHUB_SHA::12}" ;;
           esac
           $docker build --pull --build-arg SOURCE_REVISION="$GITHUB_SHA" $(for i in $images; do for t in $tags; do printf -- '-t %s:%s ' "$i" "$t"; done; done) .  # --pull: the base image's fixes too
