@@ -20,6 +20,7 @@ def test_the_app_runs_offline_against_the_fakes(downstream, tmp_path, page):
     asking = lambda: [run for run in page.request.get(f"{server.url}/api/runs").json()
                       if (run.get("prompt") or {}).get("text") == JOB_PROMPT]
     wait_until(asking, 15)
+    assert [job["wanted"] for job in server.unshackle.jobs.values()] == [["S01E03"]]  # the episode asked for
     run = asking()[0]
     assert page.request.post(f"{server.url}/api/runs/{run['id']}/input", data={"response": "123456"}, headers=HEADERS).ok
     wait_until(lambda: "123456" in server.unshackle.answers)
@@ -29,7 +30,8 @@ def test_the_app_runs_offline_against_the_fakes(downstream, tmp_path, page):
     # a sign-in waits on its question, takes the answer, and is cancelled
     sign_in = f"{server.url}/api/unshackle/authentication/ATVP"  # a service with a series set up
     assert page.request.post(sign_in, data={}, headers=HEADERS).ok
-    wait_until(lambda: [s for s in server.unshackle.sessions.values() if s.get("prompt") == SIGN_IN_PROMPT])
+    setups = lambda: page.request.get(f"{server.url}/api/busy").json()["authentication_setups"]
+    wait_until(lambda: [setup for setup in setups() if setup.get("prompt") == SIGN_IN_PROMPT])  # as the app relays it
     r = page.request.post(f"{sign_in}/input", data={"response": "654321"}, headers=HEADERS)
     assert r.ok, r.text()
     assert "654321" in server.unshackle.answers
@@ -37,3 +39,6 @@ def test_the_app_runs_offline_against_the_fakes(downstream, tmp_path, page):
     wait_until(lambda: not server.unshackle.sessions)
 
     assert page.goto(server.url).ok  # the page itself, in a real browser
+    with page.expect_event("requestfailed") as failed:
+        page.evaluate("fetch('http://example.test/').catch(() => 0)")
+    assert failed.value.failure == "net::ERR_FAILED"  # refused by the harness, not looked up on the network

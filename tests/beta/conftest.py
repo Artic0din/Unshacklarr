@@ -2,6 +2,7 @@
 import asyncio
 import importlib
 import json
+import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,7 @@ SETTINGS_ENV = ("UNSHACKLE_URL", "UNSHACKLE_API_KEY", "DOWNLOADS", "UNSHACKLE_DO
 
 
 HERE = Path(__file__).parent
+ELSEWHERE = re.compile(r"^https?://(?!127\.0\.0\.1[:/])")  # any address but the app under test
 
 
 @pytest.hookimpl(trylast=True)  # after pytest's own reordering by parametrized fixtures (browser_name)
@@ -52,7 +54,8 @@ class Server:
         """Signed in through the API: the browser context keeps the session cookie."""
         r = page.request.post(f"{self.url}/api/login", data=json.dumps({"password": harness.PASSWORD}),
                               headers={"X-Unshackle": "1", "Content-Type": "application/json"})
-        assert r.ok, r.text()
+        if not r.ok:  # not an assert: the xfail of a path not built yet must not hide a login that broke
+            raise RuntimeError(r.text())
 
 
 def serve(app: aioweb.Application) -> tuple[str, Callable[[], None]]:
@@ -67,13 +70,18 @@ def serve(app: aioweb.Application) -> tuple[str, Callable[[], None]]:
 
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
-    port = asyncio.run_coroutine_threadsafe(up(), loop).result(30)
 
     def stop() -> None:
         asyncio.run_coroutine_threadsafe(runner.cleanup(), loop).result(30)
         loop.call_soon_threadsafe(loop.stop)
         thread.join(10)
         loop.close()
+
+    try:
+        port = asyncio.run_coroutine_threadsafe(up(), loop).result(30)
+    except BaseException:
+        stop()  # a start that failed leaves no loop or half-started app behind
+        raise
     return f"http://127.0.0.1:{port}", stop
 
 
@@ -81,7 +89,7 @@ def serve(app: aioweb.Application) -> tuple[str, Callable[[], None]]:
 def downstream(tmp_path, monkeypatch):
     """start(config) runs the server: config None is a new install, else it is written as config.yaml (the password
     is set to harness.PASSWORD). backup puts that config in backups/, as an automatic backup."""
-    stops = []
+    servers, stops = [], []
 
     def start(config: dict | None = None, *, backup: dict | None = None, env: dict[str, str] | None = None) -> Server:
         monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))  # read at import: the reload below takes it
@@ -106,18 +114,28 @@ def downstream(tmp_path, monkeypatch):
             web.write_config({**config, "auth": auth})
         url, stop = serve(web.app)
         stops.append(stop)
-        return Server(url, tmp_path, web, sonarr, unshackle)
+        servers.append(Server(url, tmp_path, web, sonarr, unshackle))
+        return servers[-1]
+
+    def idle(server: Server) -> bool:
+        for job in server.unshackle.jobs.values():
+            job["status"] = "cancelled"
+        return not (server.web.running() or unshacklarr.sync.running_jobs or unshacklarr.sync.EpisodeRun.active)
 
     yield start
+    for server in servers:  # a download left running would write its end into the next test's data folder
+        harness.wait_until(lambda: idle(server), 15)
     for stop in stops:
         stop()
 
 
 @pytest.fixture(autouse=True)
-def short_waits(request) -> None:
-    """Actions wait 5 s, not Playwright's 30: offline, the page answers at once or never."""
+def offline_page(request) -> None:
+    """The browser is offline too, and its actions wait 5 s, not Playwright's 30: the page answers at once or never."""
     if "page" in request.fixturenames:
-        request.getfixturevalue("page").set_default_timeout(5_000)
+        page = request.getfixturevalue("page")
+        page.set_default_timeout(5_000)
+        page.route(ELSEWHERE, lambda route: route.abort())
 
 
 @pytest.fixture(params=[390, 1280], ids=["390px", "1280px"])

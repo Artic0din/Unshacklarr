@@ -31,7 +31,7 @@ NOW = datetime.now(timezone.utc).replace(microsecond=0)
 SERIES = [(1, 900001, "Harbor Lights", "https://tv.apple.com/show/harbor-lights"),
           (2, 900002, "The Long Field", "https://tv.apple.com/show/the-long-field")]
 AIRED_DAYS_AGO = [40, 30, 20, 3, -7]  # E01 to E05; E03 and E04 aired but missing, E05 not out yet
-SERVICES = [{"tag": "ATVP", "url": "https://tv.apple.com", "help": "Apple TV+", "auth_methods": ["cookies"], "cli_params": []},
+SERVICES = [{"tag": "ATVP", "url": "https://tv.apple.com", "help": "Apple TV+", "auth_methods": ["cookies", "credentials"], "cli_params": []},
             {"tag": "DSNP", "url": "https://disneyplus.com", "help": "Disney+", "auth_methods": ["credentials"], "cli_params": []}]
 
 
@@ -143,7 +143,7 @@ class FakeUnshackle:
         if (method, path) == ("POST", "/api/download"):
             job_id = uuid.uuid4().hex
             self.jobs[job_id] = {"job_id": job_id, "status": "downloading", "progress": 10.0, "service": body.get("service"),
-                                 "current_title": "Harbor Lights", "input_prompt": JOB_PROMPT}
+                                 "current_title": "Harbor Lights", "input_prompt": JOB_PROMPT, "wanted": body.get("wanted")}
             return {"job_id": job_id}
         if (method, path) == ("GET", "/api/download/jobs"):
             return {"jobs": list(self.jobs.values())}

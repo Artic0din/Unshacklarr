@@ -13,6 +13,9 @@ from beta_harness import (JOB_PROMPT, PASSWORD, SETUP_CODE, SIGN_IN_PROMPT, SONA
                           UNSHACKLE_KEY, UNSHACKLE_URL, WAITING_FOLDER, assert_accessible, configured, seed_downloads,
                           wait_until)
 
+CONNECTIONS = {"sonarr_url": SONARR_URL, "sonarr_api_key": SONARR_KEY, "sonarr_downloads": "/downloads",
+               "unshackle_mode": "remote", "unshackle_url": UNSHACKLE_URL, "unshackle_api_key": UNSHACKLE_KEY}
+
 
 def pending(issue: int, what: str):
     return pytest.mark.xfail(strict=True, raises=AssertionError, reason=f"#{issue} delivers {what}")
@@ -25,6 +28,16 @@ def nav(page: Page, name: str):
 
 def heading(page: Page, name: str):
     return page.get_by_role("heading", name=name, exact=True)
+
+
+def connections(server) -> dict:
+    """What config.yaml holds of CONNECTIONS: a setup or a restore must save all of it."""
+    settings = server.config()["settings"]
+    return {key: settings.get(key) for key in CONNECTIONS}
+
+
+def jobs_for(server, episode: str) -> list[dict]:
+    return [job for job in server.unshackle.jobs.values() if job["wanted"] == [episode]]
 
 
 @pending(449, "setup")
@@ -52,6 +65,7 @@ def test_1_setup_from_a_new_install(downstream, screen):
     screen.get_by_role("button", name="Finish Setup").click()
     expect(heading(screen, "Series")).to_be_visible()
     assert server.config()["auth"]["password"]
+    assert connections(server) == CONNECTIONS
     assert_accessible(screen)
 
 
@@ -70,6 +84,7 @@ def test_1_setup_restores_a_backup(downstream, tmp_path, screen):
     screen.get_by_role("button", name="Continue").click()
     expect(heading(screen, "Series")).to_be_visible()
     assert 900001 in server.config()["series"]
+    assert connections(server) == CONNECTIONS
     assert_accessible(screen)
 
 
@@ -113,7 +128,8 @@ def test_3_series_set_up_and_stop_managing(downstream, tmp_path, screen):
     screen.get_by_role("button", name="Check").click()
     expect(screen.get_by_text(re.compile(r"\d+ episodes"))).to_be_visible()  # what the probe found
     screen.get_by_role("button", name="Manage Series").click()
-    wait_until(lambda: 900002 in server.config()["series"])
+    managed = lambda: server.config()["series"].get(900002) or {}
+    wait_until(lambda: managed().get("service") == "ATVP" and "the-long-field" in str(managed().get("title")))
     assert_accessible(screen)
     nav(screen, "Series").click()
     screen.get_by_role("link", name=re.compile("Harbor Lights")).click()
@@ -134,7 +150,7 @@ def test_4_episodes_download_the_missing_ones(downstream, tmp_path, screen):
     screen.get_by_role("checkbox", name=re.compile("S01E03")).check()
     expect(screen.get_by_text("1 Selected")).to_be_visible()
     screen.get_by_role("button", name="Download").click()
-    wait_until(lambda: server.unshackle.jobs, 15)
+    wait_until(lambda: jobs_for(server, "S01E03"), 15)
     assert_accessible(screen)
 
 
@@ -157,7 +173,9 @@ def test_5_downloads(downstream, tmp_path, screen):
     wait_until(lambda: all(job["status"] == "cancelled" for job in server.unshackle.jobs.values()), 15)
     screen.request.post(f"{server.url}/api/jobs/{paused}/pause", headers=api)
     screen.get_by_role("button", name=re.compile("Resume")).click()
+    tried = len(jobs_for(server, "S01E04"))
     screen.get_by_role("button", name=re.compile("Retry Harbor Lights S01E04")).click()
+    wait_until(lambda: len(jobs_for(server, "S01E04")) > tried, 15)
     screen.get_by_role("link", name=re.compile("Harbor Lights S01E04")).click()  # its log, as plain text
     expect(screen.get_by_role("log")).to_contain_text("Download failed: session expired")  # FAILED_LOG
     expect(screen.get_by_role("log")).not_to_contain_text("\x1b[")
@@ -196,7 +214,7 @@ def test_6_services(downstream, tmp_path, screen):
     apple.get_by_role("button", name="Check").click()
     expect(apple.get_by_text(re.compile("Passed|Failed"))).to_be_visible()
     screen.get_by_role("button", name="Allow").click()  # Unshackle's own proxies
-    wait_until(lambda: "server_proxy" in (tmp_path / "unshackle" / "unshackle.yaml").read_text())
+    wait_until(lambda: "server_proxy: true" in (tmp_path / "unshackle" / "unshackle.yaml").read_text())
     assert_accessible(screen)
 
 
