@@ -567,7 +567,7 @@ running.
 >   order changes after the numbering was set, new episodes wait until you confirm the numbering.
 
 <details>
-<summary><b>🛠️ Development, translations and releases</b></summary>
+<summary><b>🛠️ Development and releases</b></summary>
 
 #### Run it from the source
 

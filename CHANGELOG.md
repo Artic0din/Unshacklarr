@@ -541,9 +541,10 @@ Every change worth knowing, newest first. The format follows
 
 ### Removed
 
-- **Features the new interface leaves out.** The notification inbox and push notifications, the eight languages
-  other than English, What's New, clearing or deleting the run history, a run's diagnostic, options for a single job,
-  series titles in your region's language, and the suggested release time. (#449)
+- **Features the new interface leaves out.** The notification inbox and push notifications, the home-screen web app
+  (its manifest), the eight languages other than English, What's New, clearing or deleting the run history, a run's
+  diagnostic, options for a single job, series titles in your region's language, the suggested release time, the
+  login profile picker, and network suggestions. (#449)
 - **Notification targets can no longer be edited (existing ones are kept).** (#449)
 
 ## [1.6.0] - 2026-11-25
