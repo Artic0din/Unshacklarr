@@ -125,8 +125,11 @@ def downstream(tmp_path, monkeypatch):
         sync = unshacklarr.sync
         for card_id in list(sync.waiting):  # what a test left queued is taken out, not started
             sync.take_out(card_id)
+        sync.stop_waiting_runs(list(sync.EpisodeRun.active))  # a run already off the queue, held by a pause, ends there
+        if sync.pause_all_active:  # else the resume below would pause each job again
+            sync.resume_all()
         for batch in list(sync.paused_jobs):  # a job left paused would hold its thread for good: the app's own resume
-            sync.pause_job(batch, False)      # wakes a run that waits on the pause
+            sync.pause_job(batch, False)      # wakes what waits on the pause
         for job in server.unshackle.jobs.values():
             job["status"] = "cancelled"
         return not (server.web.running() or any(thread.is_alive() for thread in server.web.sync_threads)
