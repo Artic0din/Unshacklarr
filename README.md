@@ -578,13 +578,8 @@ DOWNSTREAM_DATA=/tmp/downstream uv run downstream
 ```
 
 The page starts at `unshacklarr/static/index.html`, with no framework and no build step.
-It links to the stylesheets in `unshacklarr/static/css/` in cascade order.
-Three things next to it are made by tools:
-
-- its translations, `static/i18n/*.json`: `python tools/i18n/extract.py` lists the English texts in
-  `en.json`, and each language's file translates them;
-- the `unshackle.yaml` editor, `static/codemirror.js`: `tools/codemirror/build.sh`;
-- the keys that editor offers, `static/unshackle-keys.json`: `python tools/unshackle-keys.py <an Unshackle checkout>`.
+Its style is `static/css/app.css` and its script `static/js/app.js`;
+each screen is a module in `static/js/`, loaded the first time it is opened.
 
 #### Make a release
 
