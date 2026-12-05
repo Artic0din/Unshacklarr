@@ -54,7 +54,8 @@ jobs:
           case "$GITHUB_REF" in
             refs/tags/v*) tags="${GITHUB_REF#refs/tags/v}" ;;  # a release: its version only
             refs/heads/feat/beta-ui-rebuild) tags="beta ${GITHUB_SHA::12}" ;;  # the beta UI: never :latest
-            *) tags="latest ${GITHUB_SHA::12}" ;;
+            refs/heads/main) tags="latest ${GITHUB_SHA::12}" ;;
+            *) echo "No image tags for $GITHUB_REF" >&2; exit 1 ;;  # the job's `if` ignores case, this does not: a ref that is none of these
           esac
           $docker build --pull --build-arg SOURCE_REVISION="$GITHUB_SHA" $(for i in $images; do for t in $tags; do printf -- '-t %s:%s ' "$i" "$t"; done; done) .  # --pull: the base image's fixes too
           for i in $images; do for t in $tags; do $docker push "$i:$t"; done; done

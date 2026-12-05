@@ -47,7 +47,8 @@ jobs:
             case "$GITHUB_REF" in
               refs/tags/v*) tags="$tags,$image:${GITHUB_REF#refs/tags/v}" ;;  # a release: its version only
               refs/heads/feat/beta-ui-rebuild) tags="$tags,$image:beta,$image:${GITHUB_SHA::12}" ;;  # the beta UI: never :latest
-              *) tags="$tags,$image:latest,$image:${GITHUB_SHA::12}" ;;
+              refs/heads/main) tags="$tags,$image:latest,$image:${GITHUB_SHA::12}" ;;
+              *) echo "No image tags for $GITHUB_REF" >&2; exit 1 ;;  # the job's `if` ignores case, this does not: a ref that is none of these
             esac
           done
           case "$GITHUB_REF" in refs/tags/v*) echo "release=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT" ;; esac
