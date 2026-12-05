@@ -10,7 +10,8 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
-from beta_harness import (API_KEY, CONNECTIONS, HEADERS, JOB_PROMPT, NOT_BUILT_YET, OVERWRITING, OVERWRITTEN, PASSWORD,
+from beta_harness import (API_KEY, CONNECTIONS, HEADERS, JOB_PROMPT, MOVED_DOWNLOADS, NOT_BUILT_YET, OVERWRITING,
+                          OVERWRITTEN, PASSWORD,
                           SETUP_CODE, SIGN_IN_PROMPT, SONARR_KEY, SONARR_URL, UNSHACKLE_KEY, UNSHACKLE_URL,
                           WAITING_TO_DELETE, WAITING_TO_IMPORT, assert_accessible, configured, connections, jobs_for,
                           save_config, seed_downloads, wait_until)
@@ -174,7 +175,7 @@ def test_5_downloads(downstream, tmp_path, screen):
     wait_until(lambda: jobs_for(server, "S01E03")[0]["status"] == "cancelled", 15)
     wait_until(lambda: not [run for run in runs() if run["outcome"] == "running"], 15)  # its job over too
     # a job of two episodes, paused as the backend pauses one itself (a proxy that keeps failing): its waiting episode
-    # shows it, and Resume lets the job go on
+    # shows it and does not start when the running one ends; Resume starts it
     job = screen.request.post(f"{server.url}/api/download", data={"episodeIds": [1003, 1004]}, headers=HEADERS)
     assert job.ok, job.text()
     batch = job.json()["job_id"]
@@ -182,8 +183,12 @@ def test_5_downloads(downstream, tmp_path, screen):
     paused = lambda: [run for run in runs() if run.get("batch") == batch and run.get("waiting") and run.get("paused")]  # noqa: E731
     assert screen.request.post(f"{server.url}/api/jobs/{batch}/pause", headers=HEADERS).ok
     assert paused()
+    screen.get_by_role("button", name=re.compile("Stop Harbor Lights S01E03")).click()
+    wait_until(lambda: jobs_for(server, "S01E03")[-1]["status"] == "cancelled", 15)
+    held = len(jobs_for(server, "S01E04"))
     screen.get_by_role("button", name=re.compile("Resume")).click()
-    wait_until(lambda: not paused())
+    wait_until(lambda: len(jobs_for(server, "S01E04")) > held, 15)  # the held episode downloads
+    assert not paused()
     if screen.viewport_size["width"] == 390:  # a screen of its own there, behind a row of Downloads (the mockup)
         screen.get_by_role("link", name=re.compile("Waiting to Import")).click()
     waiting = screen.get_by_role("region", name="Waiting to Import")
@@ -239,7 +244,9 @@ def test_7_settings(downstream, tmp_path, screen):
     sonarr = screen.get_by_role("region", name="Sonarr")
     sonarr.get_by_role("button", name="Test").click()
     expect(sonarr.get_by_text("Connected")).to_be_visible()
+    sonarr.get_by_label("Downloads Folder").fill(MOVED_DOWNLOADS)
     screen.get_by_role("button", name="Save").click()
+    wait_until(lambda: server.config()["settings"]["sonarr_downloads"] == MOVED_DOWNLOADS)
     screen.get_by_role("button", name="Password").click()
     screen.get_by_role("dialog").get_by_label("Current Password").fill(PASSWORD)
     screen.get_by_role("dialog").get_by_label("New Password").fill("a-new-beta-password")
@@ -265,5 +272,5 @@ def test_7_settings(downstream, tmp_path, screen):
     screen.get_by_role("dialog").get_by_label("Password").fill("a-new-beta-password")
     screen.get_by_role("dialog").get_by_role("button", name="Restore").click()
     wait_until(lambda: 900001 in server.config()["series"])  # back, as the backup has it
-    assert connections(server) == CONNECTIONS
+    assert connections(server) == {**CONNECTIONS, "sonarr_downloads": MOVED_DOWNLOADS}
     assert_accessible(screen)

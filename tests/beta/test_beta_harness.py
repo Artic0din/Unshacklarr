@@ -6,7 +6,7 @@ through, and asserts the same server effect: what a pending test waits on is sho
 import yaml
 
 from beta_harness import (API_KEY, CONNECTIONS, DROPPED_BY_THE_SERVER, FAILED_LOG, FAILED_RUN, HEADERS, JOB_PROMPT,
-                          PASSWORD, SETUP_CODE, SIGN_IN_PROMPT, SONARR_DOWNLOADS, SONARR_KEY, SONARR_URL,
+                          MOVED_DOWNLOADS, PASSWORD, SETUP_CODE, SIGN_IN_PROMPT, SONARR_DOWNLOADS, SONARR_URL,
                           UNSHACKLE_KEY, UNSHACKLE_URL, WAITING_TO_DELETE, WAITING_TO_IMPORT, configured, connections,
                           jobs_for, leaves, rich, save_config, seed_downloads, wait_until)
 
@@ -113,7 +113,7 @@ def test_path_5_downloads(downstream, tmp_path, page):
     wait_until(lambda: not [run for run in runs() if run["outcome"] == "running"], 15)  # its job over too
 
     # a job of two episodes, paused as the backend pauses one itself: it shows on the episode it holds back (a
-    # running one carries no pause), and Resume lets it go on
+    # running one carries no pause), which does not start when the running one ends, and does once resumed
     r = page.request.post(f"{server.url}/api/download", data={"episodeIds": [1003, 1004]}, headers=HEADERS)
     assert r.ok, r.text()
     batch = r.json()["job_id"]
@@ -123,8 +123,15 @@ def test_path_5_downloads(downstream, tmp_path, page):
     r = page.request.post(f"{server.url}/api/jobs/{batch}/pause", headers=HEADERS)
     assert (r.ok, r.json()) == (True, {"paused": True})
     assert paused() == ["S01E04"]
+    run = next(run for run in runs() if run["sxxeyy"] == "S01E03" and run["outcome"] == "running")
+    assert page.request.post(f"{server.url}/api/runs/{run['id']}/stop", headers=HEADERS).ok
+    wait_until(lambda: jobs_for(server, "S01E03")[-1]["status"] == "cancelled", 15)
+    wait_until(lambda: not [run for run in runs() if run["sxxeyy"] == "S01E03" and run["outcome"] == "running"], 15)
+    held = len(jobs_for(server, "S01E04"))
+    assert paused() == ["S01E04"]  # still held back
     r = page.request.post(f"{server.url}/api/jobs/{batch}/resume", headers=HEADERS)
     assert (r.ok, r.json()) == (True, {"paused": False})
+    wait_until(lambda: len(jobs_for(server, "S01E04")) == held + 1, 15)  # the held episode downloads
     assert not paused()
 
     # what waits in the downloads folder: one imported into Sonarr, one deleted
@@ -134,6 +141,7 @@ def test_path_5_downloads(downstream, tmp_path, page):
     assert r.ok, r.text()
     assert not (tmp_path / "downloads" / WAITING_TO_IMPORT).exists()
     assert 1002 in server.sonarr.files  # Sonarr's S01E02 has the imported file
+    assert (server.sonarr.imports[-1]["name"], server.sonarr.imports[-1]["importMode"]) == ("ManualImport", "move")
     assert server.sonarr.imports[-1]["files"][0]["path"] == f"{SONARR_DOWNLOADS}/{WAITING_TO_IMPORT}/Harbor.Lights.S01E02.1080p.WEB-DL.mkv"
     assert page.request.post(f"{server.url}/api/leftovers/delete", data={"folder": WAITING_TO_DELETE}, headers=HEADERS).ok
     assert not (tmp_path / "downloads" / WAITING_TO_DELETE).exists()
@@ -181,8 +189,8 @@ def test_path_7_settings(downstream, tmp_path, page):
     r = page.request.post(f"{server.url}/api/sonarr/test", data={"sonarr_url": SONARR_URL}, headers=HEADERS)
     assert r.ok, r.text()  # Connected: the key stays on the server
     settings = page.request.get(f"{server.url}/api/state").json()["config"]["settings"]
-    assert save_config(page, server.url, {"settings": settings}).ok
-    assert server.config()["settings"]["sonarr_api_key"] == SONARR_KEY
+    assert save_config(page, server.url, {"settings": {**settings, "sonarr_downloads": MOVED_DOWNLOADS}}).ok
+    assert connections(server) == {**CONNECTIONS, "sonarr_downloads": MOVED_DOWNLOADS}  # the change, and the key kept
 
     new = "a-new-beta-password"
     assert page.request.post(f"{server.url}/api/password", data={"current": PASSWORD, "new": new}, headers=HEADERS).ok
@@ -198,18 +206,19 @@ def test_path_7_settings(downstream, tmp_path, page):
     assert (r.ok, r.json()) == (True, {"series": 1})
     assert 900001 in server.config()["series"]  # back as the backup has it
     assert 900001 not in yaml.safe_load((tmp_path / "config-before-restore.yaml").read_text())["series"]
-    assert connections(server) == CONNECTIONS
+    assert connections(server) == {**CONNECTIONS, "sonarr_downloads": MOVED_DOWNLOADS}
     assert page.request.post(f"{server.url}/api/login", data={"password": new}, headers=HEADERS).ok  # the password kept
 
 
 def test_saving_a_series_then_settings_loses_no_key(downstream, tmp_path, page):
     server = downstream(rich(tmp_path))
     expected = {p: v for p, v in leaves(server.config()).items() if p[:2] not in DROPPED_BY_THE_SERVER and p[0] != "auth"}
+    expected["settings", "sonarr_downloads"] = MOVED_DOWNLOADS  # the one change the settings save makes
     server.log_in(page)
     config = page.request.get(f"{server.url}/api/state").json()["config"]
     r = save_config(page, server.url, {"series:900001": config["series"]["900001"]})  # unchanged, as the page has it
     assert r.ok, r.text()
-    r = save_config(page, server.url, {"settings": config["settings"]})
+    r = save_config(page, server.url, {"settings": {**config["settings"], "sonarr_downloads": MOVED_DOWNLOADS}})
     assert r.ok, r.text()
     after = leaves(server.config())
     assert not {p for p in expected if p not in after}, "keys lost"

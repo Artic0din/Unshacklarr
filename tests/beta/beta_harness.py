@@ -25,6 +25,7 @@ UNSHACKLE_KEY = "unshackle-key-for-the-beta-tests-0001"
 PASSWORD = "beta-password"
 SETUP_CODE = "beta-setup-code"
 SONARR_DOWNLOADS = "/downloads"  # the downloads folder as Sonarr sees it
+MOVED_DOWNLOADS = "/library/downloads"  # what a Settings save changes it to: Save may be off until something changed
 HEADERS = {"X-Unshackle": "1"}  # what every write from the page sends
 API_KEY = re.compile(r"^[A-Za-z0-9_-]{43}$")  # a new API key: secrets.token_urlsafe(32)
 # what a pending test raises on a UI not built yet: an expect or a wait_until not met, or an action on a missing control
@@ -53,9 +54,9 @@ def episodes(sid: int) -> list[dict]:
     return out
 
 
-def series(sid: int) -> dict:
+def series(sid: int, eps: list[dict] | None = None) -> dict:
     _, tvdb, title, *_ = SERIES[sid - 1]
-    eps = episodes(sid)
+    eps = eps or episodes(sid)
     aired = [e for e in eps if e["airDateUtc"] <= NOW.isoformat()]
     return {"id": sid, "tvdbId": tvdb, "tmdbId": tvdb + 90000, "title": title, "titleSlug": title.lower().replace(" ", "-"),
             "year": NOW.year, "monitored": True, "status": "continuing", "path": f"/tv/{title}", "images": [],
@@ -79,6 +80,9 @@ class FakeSonarr:
         return [{**e, "hasFile": True, "episodeFileId": self.files[e["id"]]} if e["id"] in self.files else e
                 for e in episodes(sid)]
 
+    def series(self, sid: int) -> dict:
+        return series(sid, self.episodes(sid))  # its file count follows what was imported
+
     def seen(self, path: str) -> Path:
         return self.downloads / path.removeprefix(f"{SONARR_DOWNLOADS}/")
 
@@ -97,21 +101,21 @@ class FakeSonarr:
         if path == "system/status":
             return {"version": "5.0.0.2997"}
         if path == "series":
-            found = [series(sid) for sid, *_ in SERIES]
+            found = [self.series(sid) for sid, *_ in SERIES]
             return [s for s in found if s["tvdbId"] == int(params["tvdbId"])] if "tvdbId" in params else found
         if path.startswith("series/"):
-            return series(int(path.split("/")[1]))
+            return self.series(int(path.split("/")[1]))
         if path == "episode" and "seriesId" in params:
             return self.episodes(int(params["seriesId"]))
         if path == "episode":
             ids = {int(i) for i in params.get("episodeIds") or []}
-            return [{**e, "series": series(e["seriesId"])} for e in everything if e["id"] in ids]
+            return [{**e, "series": self.series(e["seriesId"])} for e in everything if e["id"] in ids]
         if path.startswith("episode/"):
             e = next(e for e in everything if e["id"] == int(path.split("/")[1]))
-            return {**e, "series": series(e["seriesId"])}
+            return {**e, "series": self.series(e["seriesId"])}
         if path == "calendar":  # what aired from start to end: the sync's list of new episodes
             start, end = (datetime.fromisoformat(params[k]) for k in ("start", "end"))
-            return [{**e, "series": series(e["seriesId"])} for e in everything
+            return [{**e, "series": self.series(e["seriesId"])} for e in everything
                     if start <= datetime.fromisoformat(e["airDateUtc"]) <= end]
         if path == "manualimport":  # the videos in the folder asked for
             folder = params.get("folder") or ""
