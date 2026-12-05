@@ -123,11 +123,14 @@ def downstream(tmp_path, monkeypatch):
 
     def idle(server: Server) -> bool:
         sync = unshacklarr.sync
-        sync.paused_jobs.clear()  # a job a test left paused would hold its next episode, and its thread, for good
-        sync.pause_all_active = False
+        for card_id in list(sync.waiting):  # what a test left queued is taken out, not started
+            sync.take_out(card_id)
+        for batch in list(sync.paused_jobs):  # a job left paused would hold its thread for good: the app's own resume
+            sync.pause_job(batch, False)      # wakes a run that waits on the pause
         for job in server.unshackle.jobs.values():
             job["status"] = "cancelled"
-        return not (server.web.running() or sync.running_jobs or sync.EpisodeRun.active
+        return not (server.web.running() or any(thread.is_alive() for thread in server.web.sync_threads)
+                    or sync.running_jobs or sync.EpisodeRun.active
                     or server.web.servicecheck.state()["running"])  # servicecheck is not loaded again each test
 
     yield start

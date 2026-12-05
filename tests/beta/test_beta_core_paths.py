@@ -188,6 +188,8 @@ def test_5_downloads(downstream, tmp_path, screen):
     screen.reload()  # paused behind the page's back: /api/runs/live says nothing of an episode that only waits
     screen.get_by_role("button", name=re.compile("Stop Harbor Lights S01E03")).click()
     wait_until(lambda: jobs_for(server, "S01E03")[-1]["status"] == "cancelled", 15)
+    wait_until(lambda: not [run for run in runs() if run["sxxeyy"] == "S01E03" and run["outcome"] == "running"], 15)
+    assert paused()  # its run over, and the next episode still held back
     held = len(jobs_for(server, "S01E04"))
     screen.get_by_role("button", name=re.compile("Resume")).click()
     wait_until(lambda: len(jobs_for(server, "S01E04")) > held, 15)  # the held episode downloads

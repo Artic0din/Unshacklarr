@@ -280,7 +280,8 @@ def leaves(value, path=()) -> dict:
     return {path: value}
 
 
-FAILED_RUN = "20260101-030000-000000-900001-S01E03"  # not one the sync takes: it aired over auto_days (14) ago
+SEEDED = NOW - timedelta(hours=2)  # the seeded runs are of today: a run that ends clears away those over 60 days old
+FAILED_RUN = f"{SEEDED:%Y%m%d-%H%M%S}-000000-900001-S01E03"  # the sync leaves S01E03: it aired over auto_days (14) ago
 OVERWRITTEN, OVERWRITING = "Video  40%", "Video 100%"  # a progress line written over itself after a bare \r
 FAILED_LOG = (f"{OVERWRITTEN}\r{OVERWRITING}\r\n\x1b[31m  ERROR : session expired\x1b[0m\r\n"
               "\x1b[31m\u2717 Download failed: session expired\x1b[0m\r\n")
@@ -293,14 +294,14 @@ def seed_downloads(data: Path) -> None:
     the run that left it there: what waits is named by its last run's series."""
     runs = data / "runs"
     runs.mkdir(exist_ok=True)
-    started = NOW - timedelta(hours=2)
+    started = SEEDED
     (runs / f"{FAILED_RUN}.json").write_text(json.dumps({
         "id": FAILED_RUN, "series": "Harbor Lights", "tvdbId": 900001, "sxxeyy": "S01E03", "service": "ATVP", "kind": "auto",
         "started": started.isoformat(), "ended": (started + timedelta(minutes=1)).isoformat(), "outcome": "failed",
         "episodeId": 1003, "step": "done", "tracks": [], "cause": "session expired", "detail": "", "attempts": 1}))
     (runs / f"{FAILED_RUN}.log").write_text(FAILED_LOG)
     for n, folder in enumerate((WAITING_TO_IMPORT, WAITING_TO_DELETE), 1):
-        kept = f"{started:%Y%m%d-%H%M%S}-00000{n}-900001-{folder[-6:]}"  # of today: the sync clears old runs away
+        kept = f"{started:%Y%m%d-%H%M%S}-00000{n}-900001-{folder[-6:]}"
         (runs / f"{kept}.json").write_text(json.dumps({
             "id": kept, "series": "Harbor Lights", "tvdbId": 900001, "sxxeyy": folder[-6:], "service": "ATVP", "kind": "auto",
             "started": started.isoformat(), "ended": (started + timedelta(minutes=n)).isoformat(), "outcome": "kept",

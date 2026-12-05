@@ -113,6 +113,8 @@ def test_path_5_downloads(downstream, tmp_path, page):
     wait_until(lambda: "123456" in server.unshackle.answers)
     assert page.request.post(f"{server.url}/api/runs/{run['id']}/stop", headers=HEADERS).ok
     wait_until(lambda: [job["status"] for job in server.unshackle.jobs.values()] == ["cancelled"], 15)
+    wait_until(lambda: not [run for run in runs() if run["outcome"] == "running"], 15)
+    assert FAILED_RUN in {run["id"] for run in runs()}  # still in the history for its Retry: a run's end clears old ones
 
     # Retry the failed S01E03: a job of its own, live alone; then stopped
     r = page.request.post(f"{server.url}/api/download", data={"episodeIds": [1003], "retry": True}, headers=HEADERS)
@@ -228,16 +230,25 @@ def test_path_7_settings(downstream, tmp_path, page):
 def test_saving_a_series_then_settings_loses_no_key(downstream, tmp_path, page):
     server = downstream(rich(tmp_path))
     expected = {p: v for p, v in leaves(server.config()).items() if p[:2] not in DROPPED_BY_THE_SERVER and p[0] != "auth"}
-    expected["series", 900001, "title"] = PASTED_TITLE  # the one change each save makes
-    expected["settings", "sonarr_downloads"] = MOVED_DOWNLOADS
     server.log_in(page)
-    config = page.request.get(f"{server.url}/api/state").json()["config"]
-    r = save_config(page, server.url, {"series:900001": {**config["series"]["900001"], "title": PASTED_TITLE}})
+    state = lambda: page.request.get(f"{server.url}/api/state").json()["config"]  # noqa: E731
+
+    def nothing_lost() -> None:
+        after = leaves(server.config())
+        assert not {p for p in expected if p not in after}, "keys lost"
+        assert not {p: (v, after[p]) for p, v in expected.items() if after[p] != v}, "values changed"
+
+    show = {**state()["series"]["900001"], "title": PASTED_TITLE}  # the one change the series save makes
+    r = page.request.post(f"{server.url}/api/probe", headers=HEADERS,
+                          data={"show": show, "seriesId": 1, "title": "Harbor Lights", "tvdbId": 900001})
+    assert r.ok and r.json()["count"] == 4, r.text()  # the Check before the Save takes the pasted title
+    expected["series", 900001, "title"] = PASTED_TITLE
+    r = save_config(page, server.url, {"series:900001": show})
     assert r.ok, r.text()
-    r = save_config(page, server.url, {"settings": {**config["settings"], "sonarr_downloads": MOVED_DOWNLOADS}})
+    nothing_lost()  # before the settings save, which would write its own settings over one lost here
+    expected["settings", "sonarr_downloads"] = MOVED_DOWNLOADS
+    r = save_config(page, server.url, {"settings": {**state()["settings"], "sonarr_downloads": MOVED_DOWNLOADS}})
     assert r.ok, r.text()
-    after = leaves(server.config())
-    assert not {p for p in expected if p not in after}, "keys lost"
-    assert not {p: (v, after[p]) for p, v in expected.items() if after[p] != v}, "values changed"
+    nothing_lost()
     assert "•••" not in (tmp_path / "config.yaml").read_text()
     assert UNSHACKLE_KEY == server.config()["settings"]["unshackle_api_key"]
