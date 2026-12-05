@@ -2,7 +2,8 @@
 # to GitHub's container registry as ghcr.io/<owner>/downstream:latest and :<commit> (and the same under
 # ghcr.io/<owner>/unshacklarr, the name before the rename). A version tag
 # (v0.2.0) puts :0.2.0 on the image main built for that commit (tools/ci/retag.sh), built only if
-# there is none, then its GitHub release is made, its notes from CHANGELOG.md. No secret to add:
+# there is none, then its GitHub release is made, its notes from CHANGELOG.md. The beta UI's branch
+# (feat/beta-ui-rebuild) is pushed as :beta and :<commit>, never :latest. No secret to add:
 # the workflow's own token may write packages and releases.
 name: CI
 on:
