@@ -8,6 +8,7 @@ const app = document.getElementById('app'), live = document.getElementById('live
 const NO_ANSWER = 'DownStream stopped answering. Check that it is running, then try again.';
 const NOT_LOADED = 'This screen didn’t load. Try again.';
 const ADDRESS = /^https?:\/\/[^\s/]+(\/\S*)?$/i;  // as the server checks its URLs
+const LATE = Symbol('late');  // what work returns when its answer came after the view or its values changed
 
 // The sections the navigation lists: hash, label, icon
 const SECTIONS = [['#/series', 'Series', 'series'], ['#/downloads', 'Downloads', 'down'],
@@ -21,37 +22,45 @@ export const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCode
 export const ic = (name, cls = '') => `<svg class="ic ${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const glyph = (cls, icon) => `<span class="glyph ${cls}" aria-hidden="true">${ic(icon)}</span>`;
 export const empty = (icon, title, text, action = '', bad = false) => `<div class="empty"><span class="eicon ${bad ? 'bad' : ''}">${ic(icon)}</span>
-  <h2>${title}</h2><p>${esc(text)}</p>${action}</div>`;
+  <h2>${esc(title)}</h2><p>${esc(text)}</p>${action}</div>`;
 let uid = 0;
 // A real input with its visible label; its error, or else its note, is linked to it
 export function field(name, label, { value = '', type = 'text', err = '', note = '', attrs = '' } = {}) {
   const id = `f${++uid}`;
   const sub = err ? `<p class="fnote bad" id="${id}n">${ic('alert')}${esc(err)}</p>` : note ? `<p class="fnote" id="${id}n">${esc(note)}</p>` : '';
-  return `<div class="fcell"><label for="${id}">${label}</label><input class="field" id="${id}" name="${name}" type="${type}"
+  return `<div class="fcell"><label for="${id}">${esc(label)}</label><input class="field" id="${id}" name="${name}" type="${type}"
     value="${esc(value)}" ${err ? 'aria-invalid="true"' : ''} ${sub ? `aria-describedby="${id}n"` : ''} ${attrs}>${sub}</div>`;
 }
-const primary = label => `<button class="btn primary block lg">${label}</button>`;
+const primary = (label, attrs = '') => `<button class="btn primary block lg" ${attrs}>${label}</button>`;
 const MARK = `<div class="mark" aria-hidden="true">${ic('mark')}</div>`;
 export const say = text => { live.textContent = ''; setTimeout(() => { live.textContent = text; }, 50); };
 const values = form => Object.fromEntries(new FormData(form));
 const off = button => button.matches('[aria-disabled="true"], [aria-busy="true"]');
 
-// A button at work shows a spinner for its label; it keeps focus, and a second press does nothing. The work ends in a
-// new view, which replaces the button.
+// A button at work shows a spinner for its label; it keeps focus, a second press does nothing, and its form's other
+// buttons wait. The work ends in a new view, which replaces them; or it returns LATE, and they are as they were.
 async function busy(button, label, work) {
   if (off(button)) return;
+  const text = button.innerHTML;
+  const others = [...(button.form?.querySelectorAll('button:not([aria-disabled="true"])') ?? [])].filter(b => b !== button);
   button.setAttribute('aria-busy', 'true');  // still the main action, so not greyed: off() ignores a second press
   button.setAttribute('aria-label', label);
   button.innerHTML = '<span class="spin"></span>';
-  await work();
+  others.forEach(b => b.setAttribute('aria-disabled', 'true'));
+  if (await work() !== LATE) return;
+  button.removeAttribute('aria-busy');
+  button.removeAttribute('aria-label');
+  button.innerHTML = text;
+  others.forEach(b => b.removeAttribute('aria-disabled'));
 }
 
 /* ---------- The server ---------- */
-let signedIn = false;
+let shown = '';  // what the page shows: 'setup', 'signin' or 'app'
 const failure = (message, status) => Object.assign(new Error(message), { status });
 
-// Every request goes through here: JSON both ways, marked as the page's own (X-Unshackle). A 401 once signed in is a
-// session that ended: the page returns to sign-in, and the caller's promise never settles, as its screen is gone.
+// Every request goes through here: JSON both ways, marked as the page's own (X-Unshackle). A 401 to anything but the
+// sign-in itself is a session that ended (or a set-up finished elsewhere): the page goes to sign-in, once, and the
+// caller's promise never settles, as its screen is gone.
 export async function api(path, body, method = body === undefined ? 'GET' : 'POST') {
   const headers = { 'X-Unshackle': '1', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) };
   let r, text;
@@ -61,8 +70,8 @@ export async function api(path, body, method = body === undefined ? 'GET' : 'POS
   } catch {
     throw failure(NO_ANSWER, 0);
   }
-  if (r.status === 401 && signedIn) {
-    signIn();
+  if (r.status === 401 && path !== '/api/login') {
+    if (shown !== 'signin') signIn();
     return new Promise(() => {});
   }
   // the server words its own errors in plain text; anything else (a proxy's error page) is named by its status
@@ -88,6 +97,14 @@ function show(update) {
   else update(changed);
 }
 
+// An edit takes back its field's error
+function unmark(el) {
+  if (!el.getAttribute('aria-invalid')) return;
+  el.removeAttribute('aria-invalid');
+  el.removeAttribute('aria-describedby');
+  el.parentElement.querySelector('.fnote.bad')?.remove();
+}
+
 // Sign-in and set-up: one form on a dark stage. submit handles its primary button, act its other buttons (data-act),
 // input every edit; focus goes to the first field in error, else what `at` names, else the new view's heading.
 function auth(title, body, { submit, act, input } = {}, at = '') {
@@ -104,8 +121,13 @@ function auth(title, body, { submit, act, input } = {}, at = '') {
       const button = e.target.closest('[data-act]');
       if (button && !off(button)) act(button.dataset.act, button, form);
     });
-    if (input) form.addEventListener('input', e => input(form, e.target));
-    focusOn(form.querySelector('[aria-invalid="true"]') || at && form.querySelector(at) || changed && form.querySelector('h1'));
+    form.addEventListener('input', e => {
+      unmark(e.target);
+      input?.(form, e.target);
+    });
+    const wrong = form.querySelector('[aria-invalid="true"]');
+    focusOn(wrong || at && form.querySelector(at) || changed && form.querySelector('h1'));
+    if (wrong?.type === 'password') wrong.select();  // a refused password or key: typing replaces it
   });
 }
 
@@ -136,11 +158,11 @@ async function route() {
     screen = await import(`./${file}`);
   } catch {  // page files need no session: ask whether the server answers at all, and whether the session ended meanwhile
     const session = await api('/api/session').catch(e => ({ error: e.message }));
-    if (mine !== turn || !signedIn) return;
+    if (mine !== turn || shown !== 'app') return;
     if (session.logged_in === false) return signIn();
     screen = { render: root => { root.innerHTML = failed(label, `Can’t Load ${label}`, session.error || NOT_LOADED); } };
   }
-  if (mine !== turn || !signedIn) return;
+  if (mine !== turn || shown !== 'app') return;
   show(changed => {
     leave();
     app.innerHTML = shell(label);
@@ -157,19 +179,23 @@ async function route() {
 }
 
 function enter() {
-  signedIn = true;
+  shown = 'app';
   route();
 }
 
+// Signed out, whatever shows by then. A failure is drawn only over the view it was asked from.
 async function signOut(button) {
+  const mine = turn;
   await busy(button, 'Signing out', async () => {
     try {
       await api('/api/logout', {});
     } catch (e) {
+      if (mine !== turn) return LATE;
       leave();
       leave = () => {};
-      app.querySelector('main').innerHTML = failed('Settings', 'Can’t Sign Out', e.message);
-      return;
+      const main = app.querySelector('main');
+      main.innerHTML = failed('Settings', 'Can’t Sign Out', e.message);
+      return focusOn(main.querySelector('h1'));
     }
     signIn();
   });
@@ -181,11 +207,11 @@ app.addEventListener('click', e => {
   if (button?.hasAttribute('data-reload')) location.reload();
   else if (button && !off(button)) signOut(button);
 });
-addEventListener('hashchange', () => signedIn && route());
+addEventListener('hashchange', () => shown === 'app' && route());
 
 /* ---------- Sign-in ---------- */
 function signIn(err = '', password = '') {
-  signedIn = false;
+  shown = 'signin';
   turn++;  // a screen still loading is not drawn over the sign-in
   leave();
   leave = () => {};
@@ -210,24 +236,38 @@ const BACK = { password: 'code', sonarr: 'password', unshackle: 'sonarr', restor
 const TITLES = { restore: 'Restore', restored: 'Restored' };
 
 function setUp(start) {
+  shown = 'setup';
   const S = { unshackle_mode: start.unshackle_mode }, E = {}, tested = {};
+  // The server's time zone, or the browser's when the server knows only UTC; that zone's country, else the server's
+  const timezone = start.timezone !== 'UTC' ? start.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const place = { timezone, country: start.zone_countries?.[timezone] || start.country };
   let step = 'code', found = {}, backups = [], file = null, restored = null;
+  // Every view and every edit counts: an answer asked for before the latest one is about what is no longer shown
+  let changes = 0;
+  const unchanged = () => {
+    const asked = changes;
+    return () => asked === changes;
+  };
   const pick = names => Object.fromEntries(names.map(name => [name, S[name] ?? '']));
   const put = (name, label, o = {}) => field(name, label, { value: S[name], err: E[name], ...o });
   const keyField = () => step === 'sonarr' ? 'sonarr_api_key' : S.unshackle_mode === 'local' ? 'unshackle_command' : 'unshackle_api_key';
+  const badAddress = name => !ADDRESS.test(S[name].trim());
+  // An error that is no field's own (E.backup, E.form): shown under its controls, which it describes
+  const note = name => E[name] ? `<p class="fnote bad" id="${name}-err">${ic('alert')}${esc(E[name])}</p>` : '';
+  const linked = name => E[name] ? `aria-describedby="${name}-err"` : '';
   const back = `<button class="back" type="button" data-act="back">${ic('back')}Back</button>`;
   const dots = n => `<div class="steps" role="img" aria-label="Step ${n + 1} of 4">${[0, 1, 2, 3].map(i =>
     `<i class="${i === n ? 'on' : ''}"></i>`).join('')}</div>`;
   const okLine = text => `<span class="ok-line">${glyph('ok', 'check')}${esc(text)}</span>`;  // Sonarr's own version string
   const testRow = () => `<div class="frow"><span data-tested>${tested[step] ? okLine(tested[step]) : ''}</span>
     <button class="btn sm" type="button" data-act="test">Test</button></div>`;
-  const where = { attrs: 'type="url" autocomplete="off" spellcheck="false"' };
+  const where = { type: 'url', attrs: 'autocomplete="off" spellcheck="false"' };
   const key = what => ({ type: 'password', note: found[`${what}_api_key_set`] ? 'Found in the environment' : '', attrs: 'autocomplete="off"' });
   const mode = m => `data-mode="${m}" ${S.unshackle_mode === m ? '' : 'hidden'}`;
   const day = at => new Date(at).toLocaleDateString(undefined,
     { day: 'numeric', month: 'short', ...(new Date(at).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) });
   const choice = (value, title, sub) => `<label class="cell lead"><input class="tick" type="radio" name="backup" value="${esc(value)}"
-    ${S.backup === value ? 'checked' : ''}><div><div class="t">${esc(title)}</div><div class="s">${esc(sub)}</div></div><span></span></label>`;
+    ${S.backup === value ? 'checked' : ''} ${linked('backup')}><div><div class="t">${esc(title)}</div><div class="s">${esc(sub)}</div></div><span></span></label>`;
   const outcome = (name, c) => c.ok
     ? `<div class="cell"><span>${name}</span><span class="trail"><span class="status ok">${glyph('ok', 'check')}Connected</span></span></div>`
     : `<div class="cell"><div><div>${name}</div><div class="s bad">${esc(c.error)}</div></div>
@@ -247,12 +287,12 @@ function setUp(start) {
         ${S.unshackle_mode === l.toLowerCase() ? 'checked' : ''}>${l}</label>`).join('')}</div></fieldset>
       <div class="stack" ${mode('remote')}>${put('unshackle_url', 'URL', where)}${put('unshackle_api_key', 'API Key', key('unshackle'))}</div>
       <div ${mode('local')}>${put('unshackle_command', 'Command', { attrs: 'placeholder="unshackle" autocomplete="off" spellcheck="false"' })}</div>
-      ${testRow()}${primary('Finish Setup')}`,
+      ${testRow()}${note('form')}${primary('Finish Setup', linked('form'))}`,
     restore: () => `${back}<h1 id="view-h">Restore</h1><fieldset><legend class="sec"><h2>${backups.length ? 'Saved Backups' : 'Backup'}</h2></legend>
       <div class="group">${file ? choice('file', file.name, `${Math.ceil(file.size / 1024)} KB`) : ''}${backups.map(b => choice(b.name, day(b.at), b.name)).join('')}
-      <button class="cell go" type="button" data-act="file"><span>Choose File</span><span class="trail">${ic('chev', 'chev')}</span></button></div>
-      ${E.backup ? `<p class="fnote bad">${ic('alert')}${esc(E.backup)}</p>` : ''}</fieldset>
-      <input type="file" accept=".yaml,.yml" hidden>
+      <button class="cell go" type="button" data-act="file" ${linked('backup')}><span>Choose File</span><span class="trail">${ic('chev', 'chev')}</span></button></div>
+      ${note('backup')}</fieldset>
+      <input type="file" accept=".yaml,.yml,.enc" hidden>
       ${put('password', 'Password', { type: 'password', note: 'The new password for DownStream', attrs: 'autocomplete="new-password"' })}
       ${S.passphrase === undefined ? '' : put('passphrase', 'Passphrase', { type: 'password', attrs: 'autocomplete="off"' })}${primary('Restore')}`,
     restored: () => `${MARK}<h1 id="view-h">Restored</h1><div class="group">
@@ -262,29 +302,35 @@ function setUp(start) {
 
   function go(to, errors = {}, at = '') {
     step = to;
+    changes++;
     for (const name in E) delete E[name];
     Object.assign(E, errors);
-    auth(TITLES[step] || 'Set Up', VIEWS[step](), { submit, act, input }, at || (E.backup ? '[name="backup"]:checked, [data-act="file"]' : ''));
+    const control = E.backup ? '[name="backup"]:checked, [data-act="file"]' : E.form ? '.primary' : '';
+    auth(TITLES[step] || 'Set Up', VIEWS[step](), { submit, act, input }, at || control);
   }
 
   // Whether what is typed reaches Sonarr or Unshackle; the row says so, or the key's field says why not
   async function test(form) {
     const at = step, url = at === 'sonarr' ? 'sonarr_url' : 'unshackle_url';
-    if ((at === 'sonarr' || S.unshackle_mode === 'remote') && !ADDRESS.test(S[url] || '')) {
+    if ((at === 'sonarr' || S.unshackle_mode === 'remote') && badAddress(url)) {
       go(at, { [url]: 'Enter an address that starts with http:// or https://' });
       return false;
     }
     const row = form.querySelector('[data-tested]'), hold = form.querySelectorAll('[data-act="test"], .primary');
     row.innerHTML = '<span class="status"><span class="spin" aria-hidden="true"></span>Testing</span>';
     hold.forEach(b => b.setAttribute('aria-disabled', 'true'));
-    try {
-      const r = await api(`/api/${at}/test`, { setup_code: S.setup_code, ...pick(at === 'sonarr' ? SONARR : UNSHACKLE) });
-      tested[at] = r.version ? `Connected · ${r.version.split('.').slice(0, 3).join('.')}`
-        : `Connected · ${r.services} ${r.services === 1 ? 'service' : 'services'}`;
-    } catch (e) {
-      if (step === at) go(at, { [keyField()]: e.message });
+    const same = unchanged();
+    const answer = await api(`/api/${at}/test`, { setup_code: S.setup_code, ...pick(at === 'sonarr' ? SONARR : UNSHACKLE) }).catch(e => e);
+    if (!same()) {  // edited meanwhile: the answer is about values no longer there, and is not a pass
+      hold.forEach(b => b.removeAttribute('aria-disabled'));
       return false;
     }
+    if (answer instanceof Error) {
+      go(at, { [keyField()]: answer.message });
+      return false;
+    }
+    tested[at] = answer.version ? `Connected · ${answer.version.split('.').slice(0, 3).join('.')}`
+      : `Connected · ${answer.services} ${answer.services === 1 ? 'service' : 'services'}`;
     row.innerHTML = okLine(tested[at]);
     hold.forEach(b => b.removeAttribute('aria-disabled'));
     say(tested[at]);
@@ -295,11 +341,11 @@ function setUp(start) {
     Object.assign(S, values(form));
     if (step === 'code') {
       return busy(button, 'Checking', async () => {
-        try {
-          found = await api('/api/setup/found', { setup_code: S.setup_code });
-        } catch (e) {
-          return go('code', { setup_code: e.message });
-        }
+        const same = unchanged();
+        const answer = await api('/api/setup/found', { setup_code: S.setup_code }).catch(e => e);
+        if (!same()) return LATE;
+        if (answer instanceof Error) return go('code', { setup_code: answer.message });
+        found = answer;
         for (const name of ['sonarr_url', 'sonarr_downloads', 'unshackle_url', 'unshackle_command']) S[name] ??= found[name];
         go('password');
       });
@@ -311,19 +357,19 @@ function setUp(start) {
     }
     if (step === 'sonarr') {
       if (!S.sonarr_downloads.trim()) return go('sonarr', { sonarr_downloads: 'Enter the downloads folder as Sonarr sees it' });
-      return (tested.sonarr ? Promise.resolve(true) : test(form)).then(ok => ok && step === 'sonarr' && go('unshackle'));
+      return (tested.sonarr ? Promise.resolve(true) : test(form)).then(ok => ok && go('unshackle'));
     }
     if (step === 'unshackle') {
-      if (S.unshackle_mode === 'remote' && !ADDRESS.test(S.unshackle_url)) {
+      if (S.unshackle_mode === 'remote' && badAddress('unshackle_url')) {
         return go('unshackle', { unshackle_url: 'Enter an address that starts with http:// or https://' });
       }
       return busy(button, 'Finishing Setup', async () => {
-        try {
-          await api('/api/setup', { setup_code: S.setup_code, password: S.password, ...pick(SONARR), ...pick(UNSHACKLE) });
-        } catch (e) {
-          return go('unshackle', { [keyField()]: e.message });
-        }
-        enter();
+        const same = unchanged();
+        const answer = await api('/api/setup', { setup_code: S.setup_code, password: S.password, ...pick(SONARR), ...pick(UNSHACKLE), ...place })
+          .catch(e => e);
+        if (!(answer instanceof Error)) return enter();  // set up: the server keeps these values, whatever changed since
+        // any part of the set-up can be refused (Sonarr, the folder, the code): an error of the whole form
+        return same() ? go('unshackle', { form: answer.message }) : LATE;
       });
     }
     if (step === 'restore') {
@@ -331,14 +377,18 @@ function setUp(start) {
       if (!S.backup) return go('restore', { backup: 'Choose a backup' });
       return busy(button, 'Restoring', async () => {
         const from = S.backup === 'file' ? { text: file.text } : { name: S.backup };
-        try {
-          restored = await api('/api/setup/restore', { setup_code: S.setup_code, password: S.password, passphrase: S.passphrase || '', ...from });
-        } catch (e) {  // an encrypted backup asks for its passphrase: its field appears, with the server's words
-          const asked = /passphrase/i.test(e.message);
-          if (asked) S.passphrase ??= '';
-          return go('restore', asked ? { passphrase: e.message } : { backup: e.message });
+        const same = unchanged();
+        const answer = await api('/api/setup/restore', { setup_code: S.setup_code, password: S.password, passphrase: S.passphrase || '', ...from })
+          .catch(e => e);
+        if (!(answer instanceof Error)) {  // restored: the server has the backup, whatever changed since
+          restored = answer;
+          return go('restored');
         }
-        go('restored');
+        if (!same()) return LATE;
+        // an encrypted backup asks for its passphrase: its field appears, with the server's words
+        const asked = /passphrase/i.test(answer.message);
+        if (asked) S.passphrase ??= '';
+        go('restore', asked ? { passphrase: answer.message } : { backup: answer.message });
       });
     }
     enter();  // Restored: on to the app
@@ -351,39 +401,35 @@ function setUp(start) {
     if (name === 'file') form.querySelector('[type="file"]').click();
     if (name === 'backups') {
       busy(button, 'Checking', async () => {
-        try {
-          backups = (await api('/api/setup/backups', { setup_code: S.setup_code })).saved;
-        } catch (e) {
-          return go('code', { setup_code: e.message });
-        }
+        const same = unchanged();
+        const answer = await api('/api/setup/backups', { setup_code: S.setup_code }).catch(e => e);
+        if (!same()) return LATE;
+        if (answer instanceof Error) return go('code', { setup_code: answer.message });
+        backups = answer.saved;
         S.backup ??= backups[0]?.name;
         go('restore');
       });
     }
   }
 
-  // An edit takes back what was said of the old value: its field's error, and a passed test
+  // An edit takes back a passed test, and makes late any answer still coming about the old values
   async function input(form, target) {
+    changes++;
+    Object.assign(S, values(form));
     if (target.type === 'file') {
       const picked = target.files[0];
+      if (!picked) return;
       try {
         file = { name: picked.name, size: picked.size, text: await picked.text() };
-        S.backup = 'file';
-        return go('restore', {}, '[value="file"]');
       } catch {
         return go('restore', { backup: 'This file can’t be read' });
       }
+      S.backup = 'file';
+      return go('restore', {}, '[value="file"]');
     }
-    Object.assign(S, values(form));
     form.querySelectorAll('[data-mode]').forEach(group => { group.hidden = group.dataset.mode !== S.unshackle_mode; });
     tested[step] = null;
     form.querySelector('[data-tested]')?.replaceChildren();
-    if (target.getAttribute('aria-invalid')) {
-      delete E[target.name];
-      target.removeAttribute('aria-invalid');
-      target.removeAttribute('aria-describedby');
-      target.parentElement.querySelector('.fnote.bad')?.remove();
-    }
   }
 
   go('code');

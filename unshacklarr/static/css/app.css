@@ -176,7 +176,7 @@ label.cell { cursor: pointer; }
   background: var(--bg); color: var(--label); }
 .auth .col { width: min(100%, 400px); display: grid; gap: var(--s5); }
 .auth h1 { text-align: center; font: 700 var(--t-large)/1.12 var(--font); letter-spacing: -0.022em; }
-.auth .col > p { text-align: center; font-size: var(--t-sub); color: var(--label-2); }
+.auth .col > p:not(.fnote) { text-align: center; font-size: var(--t-sub); color: var(--label-2); }
 .auth .fcell { padding: 0; }
 .auth .field { min-height: 50px; }
 .auth .back { justify-self: start; margin-bottom: calc(-1 * var(--s3)); }
