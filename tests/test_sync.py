@@ -4569,6 +4569,11 @@ def test_a_track_at_a_standard_height_keeps_that_class_however_wide_it_is(tmp_pa
     assert sync.eq_height({"width": 2160, "height": 1080}) == 1080  # 2:1 at full height
 
 
+def test_the_server_names_the_unit_of_each_part_of_a_duration():
+    from unshacklarr import sync
+    assert [sync.human_time(s) for s in (25, 144, 3900, 7199)] == ["25 s", "2 min 24 s", "1 h 05 min", "1 h 59 min"]
+
+
 def test_the_page_classes_tracks_as_the_server_does(tmp_path, monkeypatch):
     if not shutil.which("node"):
         pytest.skip("node is not installed")
