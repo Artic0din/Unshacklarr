@@ -30,7 +30,6 @@ def heading(page: Page, name: str):
     return page.get_by_role("heading", name=name, exact=True)
 
 
-@pending(449, "setup")
 def test_1_setup_from_a_new_install(downstream, screen):
     server = downstream(env={"SONARR_URL": SONARR_URL, "UNSHACKLE_URL": UNSHACKLE_URL})
     screen.goto(server.url)
@@ -59,7 +58,6 @@ def test_1_setup_from_a_new_install(downstream, screen):
     assert_accessible(screen)
 
 
-@pending(449, "setup")
 def test_1_setup_restores_a_backup(downstream, tmp_path, screen):
     server = downstream(backup=configured(tmp_path))
     screen.goto(server.url)
@@ -78,7 +76,6 @@ def test_1_setup_restores_a_backup(downstream, tmp_path, screen):
     assert_accessible(screen)
 
 
-@pending(449, "login and logout")
 def test_2_login_logout_and_an_expired_session(downstream, tmp_path, screen):
     server = downstream(configured(tmp_path))
     screen.goto(server.url)

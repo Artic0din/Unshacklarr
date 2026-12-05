@@ -1087,7 +1087,7 @@ page_cache: tuple[tuple, str] = ((), "")
 
 
 def page_html() -> str:
-    """index.html with each stylesheet and script at an address of its own content (base.css?v=…): an app on a
+    """index.html with each stylesheet and script at an address of its own content (app.css?v=…): an app on a
     phone that kept the old ones (iOS does, whatever no-cache says) gets the new ones with the new page."""
     global page_cache
     files = [HERE / "static" / "index.html", *(HERE / "static" / p.lstrip("/") for p in sorted(PAGE_FILES))]
@@ -1107,7 +1107,7 @@ async def index(_):
 
 
 async def static_file(request):
-    # Public files: the home-screen icons and the manifest (fetched before anyone logs in), the editor's code.
+    # Public files: the icons (fetched before anyone logs in) and the retired service worker.
     return web.FileResponse(HERE / "static" / request.path.lstrip("/"),
                             headers={"Cache-Control": "max-age=86400", "Content-Type": STATIC[request.path]})
 
@@ -7882,13 +7882,9 @@ async def sync_log(_):
 
 SESSION_COOKIE = "unshackle_session"
 SESSION_DAYS = 30
-STATIC = {"/apple-touch-icon.png": "image/png", "/icon-192.png": "image/png", "/icon-512.png": "image/png",
-          "/icon-maskable-192.png": "image/png", "/icon-maskable-512.png": "image/png",
+STATIC = {"/apple-touch-icon.png": "image/png",
           "/icon-32.png": "image/png", "/icon-16.png": "image/png",  # the browser tab's favicon, pixel-fitted cuts
-          "/manifest.webmanifest": "application/manifest+json", "/sw.js": "text/javascript",  # what a phone fetches to install the app, logged in or not
-          "/codemirror.js": "text/javascript", "/unshackle-keys.json": "application/json",  # the unshackle.yaml editor: public code and docs
-          "/xterm.js": "text/javascript", "/xterm-fit.js": "text/javascript", "/xterm.css": "text/css"}  # Activity's terminal, served here: no CDN
-STATIC |= {f"/i18n/{f.name}": "application/json" for f in (HERE / "static" / "i18n").glob("*.json")}  # the page's languages, the login's too
+          "/sw.js": "text/javascript"}  # the old app's push worker, now one that removes itself from browsers that kept it
 PAGE_FILES = {
     **{f"/css/{f.name}": "text/css" for f in (HERE / "static" / "css").glob("*.css")},
     **{f"/js/{f.name}": "text/javascript" for f in (HERE / "static" / "js").glob("*.js")},

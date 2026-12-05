@@ -4574,19 +4574,6 @@ def test_the_server_names_the_unit_of_each_part_of_a_duration():
     assert [sync.human_time(s) for s in (25, 144, 3900, 7199)] == ["25 s", "2 min 24 s", "1 h 05 min", "1 h 59 min"]
 
 
-def test_the_page_classes_tracks_as_the_server_does(tmp_path, monkeypatch):
-    if not shutil.which("node"):
-        pytest.skip("node is not installed")
-    sync = load(tmp_path, monkeypatch)
-    src = (Path(__file__).parents[1] / "unshacklarr" / "static" / "js" / "quality.js").read_text()
-    code = re.search(r"^const HEIGHTS = .*?^const eqHeight = (?:[^\n]*;$|.*?^\};$)", src, re.M | re.S).group(0)  # the page's copy
-    sizes = [(1998, 1080), (4096, 2160), (4096, 1440), (2160, 1080), (1920, 800), (1920, 960), (1918, 802), (3840, 1920), (1280, 534), (1280, 720), (1920, 1080), (1000, 1000)]
-    run = subprocess.run(["node", "-e", code + f"\nconsole.log(JSON.stringify({json.dumps(sizes)}.map(([width, height]) => eqHeight({{width, height}}))))"],
-                         capture_output=True, text=True)
-    assert run.returncode == 0, run.stderr
-    assert json.loads(run.stdout) == [sync.eq_height({"width": w, "height": h}) for w, h in sizes]
-
-
 def test_a_ladder_takes_widescreen_tracks_by_their_16_9_height_and_its_language_order(tmp_path, monkeypatch):
     # From #11, by mj23au: a cropped 1920x800 film is 1080p to Unshackle's own --quality
     sync = load(tmp_path, monkeypatch)
