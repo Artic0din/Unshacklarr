@@ -1,7 +1,8 @@
 // DownStream's shell: first-run set-up, sign-in, the sections and the one way to the server.
 // A screen is a module, static/js/<name>.js, loaded on its first visit: render(root, params) draws it into root and
-// returns its cleanup. A screen imports what it shares from "app" (index.html's import map), never "./app.js": the
-// server versions this file's address, and an unversioned one would load a second copy of the shell.
+// returns its cleanup. It draws its heading before it waits for anything: the shell moves focus there right after
+// render. It imports what it shares from "app" or "./app.js": the server's import map sends both, and every screen,
+// to the address of its current version, so there is one copy of the shell.
 
 const app = document.getElementById('app'), live = document.getElementById('live');
 const NO_ANSWER = 'DownStream stopped answering. Check that it is running, then try again.';
@@ -133,7 +134,7 @@ async function route() {
   let screen;
   try {
     screen = await import(`./${file}`);
-  } catch {  // an ended session refuses the module too: then sign in again, else say the screen didn't come
+  } catch {  // page files need no session: ask whether the server answers at all, and whether the session ended meanwhile
     const session = await api('/api/session').catch(e => ({ error: e.message }));
     if (mine !== turn || !signedIn) return;
     if (session.logged_in === false) return signIn();

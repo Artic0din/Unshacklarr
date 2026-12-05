@@ -3,6 +3,7 @@ import hashlib
 import importlib
 import json
 import re
+import shutil
 import sys
 import threading
 from pathlib import Path
@@ -3402,18 +3403,40 @@ def test_the_page_style_and_scripts_are_served_like_the_page(tmp_path, monkeypat
                     content = await response.read()
                     assert version == hashlib.sha256(content).hexdigest()[:10]
 
+            version = hashlib.sha256((STATIC / "js" / "app.js").read_bytes()).hexdigest()[:10]
             got = {}
-            for path in ("/js/app.js", "/js/nope.js", "/js/../web.py"):
+            for path in ("/js/app.js", f"/js/app.js?v={version}", "/js/app.js?v=0123456789", "/js/nope.js", "/js/../web.py"):
                 r = await client.get(path)
-                got[path] = (r.status, r.headers.get("Cache-Control"), r.headers.get("Content-Type", "").split(";")[0], await r.read())
+                got[path] = (r.status, r.headers.get("Cache-Control"), r.headers.get("Content-Type", "").split(";")[0])
             # the script tag and the import map name one address, so a screen's import "app" is the page's own module
-            versions = re.findall(r'"/js/app\.js\?v=([0-9a-f]{10})"', html)
-            assert len(versions) == 2 and versions[0] == versions[1] == hashlib.sha256(got["/js/app.js"][3]).hexdigest()[:10]
-            return got
+            assert f'<script type="module" src="/js/app.js?v={version}"></script>' in html
+            imports = json.loads(re.search(r'<script type="importmap">(.*?)</script>', html).group(1))["imports"]
+            assert imports == {"app": f"/js/app.js?v={version}", "/js/app.js": f"/js/app.js?v={version}"}
+            return version, got
 
-    got = asyncio.run(go())
-    assert got["/js/app.js"][:3] == (200, "no-cache", "text/javascript")
+    version, got = asyncio.run(go())
+    assert got["/js/app.js"] == (200, "no-cache", "text/javascript")
+    assert got[f"/js/app.js?v={version}"] == (200, "max-age=31536000, immutable", "text/javascript")
+    assert got["/js/app.js?v=0123456789"][0] == 404  # a tab from before an update: its screen says it can't load, not mixed
     assert got["/js/nope.js"][0] in (401, 404) and got["/js/../web.py"][0] in (401, 404)
+
+
+def test_the_import_map_sends_every_script_to_its_current_version(tmp_path, monkeypatch):
+    """A screen loaded on demand (import("./series.js")) is the current one, and its import "./app.js" is the shell the
+    page has, not a second copy."""
+    monkeypatch.setenv("UNSHACKLARR_DATA", str(tmp_path / "data"))
+    import unshacklarr.sync
+    import unshacklarr.web
+    importlib.reload(unshacklarr.sync)
+    web = importlib.reload(unshacklarr.web)
+    shutil.copytree(STATIC, tmp_path / "static")
+    (tmp_path / "static" / "js" / "series.js").write_text('import { api } from "./app.js";\n')
+    monkeypatch.setattr(web, "HERE", tmp_path)
+    monkeypatch.setitem(web.PAGE_FILES, "/js/series.js", "text/javascript")
+    version = {name: hashlib.sha256((tmp_path / "static" / "js" / name).read_bytes()).hexdigest()[:10] for name in ("app.js", "series.js")}
+    imports = json.loads(re.search(r'<script type="importmap">(.*?)</script>', web.page_html()).group(1))["imports"]
+    assert imports == {"app": f"/js/app.js?v={version['app.js']}", "/js/app.js": f"/js/app.js?v={version['app.js']}",
+                       "/js/series.js": f"/js/series.js?v={version['series.js']}"}
 
 
 def test_the_settings_are_backed_up_and_restored_but_never_the_password(tmp_path, monkeypatch):

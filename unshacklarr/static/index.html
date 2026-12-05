@@ -8,7 +8,8 @@
 <link rel="icon" href="/icon-16.png" sizes="16x16" type="image/png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/css/app.css">
-<!-- The server stamps both addresses with app.js's version: a screen that imports "app" gets this same module -->
+<!-- The server rewrites this map: "app" and every script under /js/ at its version's address, so a screen gets this
+     same module, whether it imports "app" or "./app.js" -->
 <script type="importmap">{"imports": {"app": "/js/app.js"}}</script>
 <script type="module" src="/js/app.js"></script>
 </head>
