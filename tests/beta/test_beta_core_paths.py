@@ -1,24 +1,23 @@
 """The core paths of #447, each at 390px and 1280px, written before the beta UI exists.
 
 Each is xfail(strict=True) until the issue that delivers it removes the mark: a pass before then fails the run.
-raises=AssertionError: Playwright's expect fails with one; a harness that breaks errors out instead of hiding. So each
-test's first step is an expect the old UI cannot meet (an action on a missing element raises TimeoutError instead).
+raises=NOT_BUILT_YET: an expect or a wait_until not met raises AssertionError, an action on a control not built yet
+Playwright's TimeoutError; anything else (a harness that breaks) errors out instead of hiding. Each test's first step
+is an expect the old UI cannot meet. test_beta_harness.py drives the server effects each one waits on through the API.
 """
 import re
 
 import pytest
 from playwright.sync_api import Page, expect
 
-from beta_harness import (JOB_PROMPT, PASSWORD, SETUP_CODE, SIGN_IN_PROMPT, SONARR_KEY, SONARR_URL,
-                          UNSHACKLE_KEY, UNSHACKLE_URL, WAITING_FOLDER, assert_accessible, configured, seed_downloads,
-                          wait_until)
-
-CONNECTIONS = {"sonarr_url": SONARR_URL, "sonarr_api_key": SONARR_KEY, "sonarr_downloads": "/downloads",
-               "unshackle_mode": "remote", "unshackle_url": UNSHACKLE_URL, "unshackle_api_key": UNSHACKLE_KEY}
+from beta_harness import (API_KEY, CONNECTIONS, HEADERS, JOB_PROMPT, NOT_BUILT_YET, OVERWRITING, OVERWRITTEN, PASSWORD,
+                          SETUP_CODE, SIGN_IN_PROMPT, SONARR_KEY, SONARR_URL, UNSHACKLE_KEY, UNSHACKLE_URL,
+                          WAITING_TO_DELETE, WAITING_TO_IMPORT, assert_accessible, configured, connections, jobs_for,
+                          save_config, seed_downloads, wait_until)
 
 
 def pending(issue: int, what: str):
-    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=f"#{issue} delivers {what}")
+    return pytest.mark.xfail(strict=True, raises=NOT_BUILT_YET, reason=f"#{issue} delivers {what}")
 
 
 def nav(page: Page, name: str):
@@ -28,16 +27,6 @@ def nav(page: Page, name: str):
 
 def heading(page: Page, name: str):
     return page.get_by_role("heading", name=name, exact=True)
-
-
-def connections(server) -> dict:
-    """What config.yaml holds of CONNECTIONS: a setup or a restore must save all of it."""
-    settings = server.config()["settings"]
-    return {key: settings.get(key) for key in CONNECTIONS}
-
-
-def jobs_for(server, episode: str) -> list[dict]:
-    return [job for job in server.unshackle.jobs.values() if job["wanted"] == [episode]]
 
 
 @pending(449, "setup")
@@ -92,7 +81,7 @@ def test_1_setup_restores_a_backup(downstream, tmp_path, screen):
 def test_2_login_logout_and_an_expired_session(downstream, tmp_path, screen):
     server = downstream(configured(tmp_path))
     screen.goto(server.url)
-    sign_in = screen.get_by_role("button", name="Sign In")
+    sign_in = screen.get_by_role("button", name="Sign In", exact=True)  # not the old UI's "Sign in"
     expect(sign_in).to_be_visible()
     assert_accessible(screen)
     screen.get_by_label("Password").fill("wrong")
@@ -127,9 +116,11 @@ def test_3_series_set_up_and_stop_managing(downstream, tmp_path, screen):
     screen.get_by_role("radio", name=re.compile("The Long Field")).check()
     screen.get_by_role("button", name="Check").click()
     expect(screen.get_by_text(re.compile(r"\d+ episodes"))).to_be_visible()  # what the probe found
+    screen.get_by_role("button", name="Accept").click()  # Suggested Numbering: Sonarr's season 1 is the service's 2
     screen.get_by_role("button", name="Manage Series").click()
     managed = lambda: server.config()["series"].get(900002) or {}
-    wait_until(lambda: managed().get("service") == "ATVP" and "the-long-field" in str(managed().get("title")))
+    wait_until(lambda: managed().get("service") == "ATVP" and "the-long-field" in str(managed().get("title"))
+               and managed().get("season_map") == {1: 2})
     assert_accessible(screen)
     nav(screen, "Series").click()
     screen.get_by_role("link", name=re.compile("Harbor Lights")).click()
@@ -159,31 +150,48 @@ def test_5_downloads(downstream, tmp_path, screen):
     seed_downloads(tmp_path)
     server = downstream(configured(tmp_path))
     server.log_in(screen)
-    api = {"X-Unshackle": "1"}
-    paused = screen.request.post(f"{server.url}/api/download", data={"episodeIds": [1003]}, headers=api).json()["job_id"]
+    runs = lambda: screen.request.get(f"{server.url}/api/runs").json()  # noqa: E731
     screen.goto(server.url)
     expect(heading(screen, "Managed")).to_be_visible()  # the Series screen, where a signed-in visit lands
     nav(screen, "Downloads").click()
     expect(heading(screen, "Downloads")).to_be_visible()
-    screen.get_by_role("button", name="Sync Now").click()
+    screen.get_by_role("link", name=re.compile("Harbor Lights S01E03")).click()  # the failed run's log, as plain text
+    log = screen.get_by_role("log")
+    expect(log).to_contain_text("Download failed: session expired")  # FAILED_LOG
+    expect(log).to_contain_text(OVERWRITING)
+    expect(log).not_to_contain_text(OVERWRITTEN)  # a bare \r wrote over it
+    expect(log).not_to_contain_text("\x1b[")
+    screen.go_back()
+    screen.get_by_role("button", name="Sync Now").click()  # takes S01E04, the one aired within auto_days
     screen.get_by_role("textbox", name=JOB_PROMPT).fill("123456")  # answer the download's question
     screen.get_by_role("button", name="Send").click()
     wait_until(lambda: "123456" in server.unshackle.answers, 15)
+    screen.get_by_role("button", name=re.compile("Stop Harbor Lights S01E04")).click()
+    wait_until(lambda: jobs_for(server, "S01E04")[0]["status"] == "cancelled", 15)
+    screen.get_by_role("button", name=re.compile("Retry Harbor Lights S01E03")).click()
+    wait_until(lambda: jobs_for(server, "S01E03"), 15)
     screen.get_by_role("button", name=re.compile("Stop Harbor Lights S01E03")).click()
-    wait_until(lambda: all(job["status"] == "cancelled" for job in server.unshackle.jobs.values()), 15)
-    screen.request.post(f"{server.url}/api/jobs/{paused}/pause", headers=api)
+    wait_until(lambda: jobs_for(server, "S01E03")[0]["status"] == "cancelled", 15)
+    wait_until(lambda: not [run for run in runs() if run["outcome"] == "running"], 15)  # its job over too
+    # a job of two episodes, paused as the backend pauses one itself (a proxy that keeps failing): its waiting episode
+    # shows it, and Resume lets the job go on
+    job = screen.request.post(f"{server.url}/api/download", data={"episodeIds": [1003, 1004]}, headers=HEADERS)
+    assert job.ok, job.text()
+    batch = job.json()["job_id"]
+    wait_until(lambda: len(jobs_for(server, "S01E03")) == 2, 15)
+    paused = lambda: [run for run in runs() if run.get("batch") == batch and run.get("waiting") and run.get("paused")]  # noqa: E731
+    assert screen.request.post(f"{server.url}/api/jobs/{batch}/pause", headers=HEADERS).ok
+    assert paused()
     screen.get_by_role("button", name=re.compile("Resume")).click()
-    tried = len(jobs_for(server, "S01E04"))
-    screen.get_by_role("button", name=re.compile("Retry Harbor Lights S01E04")).click()
-    wait_until(lambda: len(jobs_for(server, "S01E04")) > tried, 15)
-    screen.get_by_role("link", name=re.compile("Harbor Lights S01E04")).click()  # its log, as plain text
-    expect(screen.get_by_role("log")).to_contain_text("Download failed: session expired")  # FAILED_LOG
-    expect(screen.get_by_role("log")).not_to_contain_text("\x1b[")
-    screen.go_back()
+    wait_until(lambda: not paused())
+    if screen.viewport_size["width"] == 390:  # a screen of its own there, behind a row of Downloads (the mockup)
+        screen.get_by_role("link", name=re.compile("Waiting to Import")).click()
     waiting = screen.get_by_role("region", name="Waiting to Import")
-    waiting.get_by_role("button", name="Delete").click()
+    waiting.get_by_role("button", name=re.compile("Import Harbor Lights S01E02")).click()
+    wait_until(lambda: 1002 in server.sonarr.files and not (tmp_path / "downloads" / WAITING_TO_IMPORT).exists(), 15)
+    waiting.get_by_role("button", name=re.compile("Delete Harbor Lights S01E01")).click()
     screen.get_by_role("alertdialog").get_by_role("button", name="Delete").click()
-    wait_until(lambda: not (tmp_path / "downloads" / WAITING_FOLDER).exists())
+    wait_until(lambda: not (tmp_path / "downloads" / WAITING_TO_DELETE).exists())
     assert_accessible(screen)
 
 
@@ -208,11 +216,13 @@ def test_6_services(downstream, tmp_path, screen):
     screen.get_by_role("dialog").get_by_label(SIGN_IN_PROMPT).fill("654321")
     screen.get_by_role("dialog").get_by_role("button", name="Send").click()
     wait_until(lambda: "654321" in server.unshackle.answers, 15)
+    expect(screen.get_by_role("dialog")).to_be_hidden()  # signed in: the next Sign In starts a new session
     apple.get_by_role("button", name="Sign In").click()
+    expect(screen.get_by_role("dialog").get_by_label(SIGN_IN_PROMPT)).to_be_visible()
     screen.get_by_role("dialog").get_by_role("button", name="Cancel").click()
     wait_until(lambda: not server.unshackle.sessions, 15)
     apple.get_by_role("button", name="Check").click()
-    expect(apple.get_by_text(re.compile("Passed|Failed"))).to_be_visible()
+    expect(apple.get_by_text("Passed")).to_be_visible()
     screen.get_by_role("button", name="Allow").click()  # Unshackle's own proxies
     wait_until(lambda: "server_proxy: true" in (tmp_path / "unshackle" / "unshackle.yaml").read_text())
     assert_accessible(screen)
@@ -237,13 +247,23 @@ def test_7_settings(downstream, tmp_path, screen):
     screen.get_by_role("button", name="New API Key").click()
     screen.get_by_role("dialog").get_by_label("Password").fill("a-new-beta-password")
     screen.get_by_role("dialog").get_by_role("button", name="Create").click()
-    expect(screen.get_by_role("dialog").get_by_role("textbox")).to_have_value(re.compile(r"\w{20,}"))
+    expect(screen.get_by_role("dialog").get_by_role("textbox")).to_have_value(API_KEY)
     screen.get_by_role("dialog").get_by_role("button", name="Done").click()
     screen.get_by_role("button", name="Delete API Key").click()
     screen.get_by_role("alertdialog").get_by_role("button", name="Delete").click()
+    wait_until(lambda: "api_key" not in server.config()["auth"])
+    screen.get_by_role("button", name="Download Backup").click()  # POST /api/backup asks for the password again
+    screen.get_by_role("dialog").get_by_label("Password").fill("a-new-beta-password")
     with screen.expect_download() as backup:
-        screen.get_by_role("button", name="Download Backup").click()
+        screen.get_by_role("dialog").get_by_role("button", name="Download").click()
     assert backup.value.suggested_filename.endswith(".yaml")
+    assert save_config(screen, server.url, {"series:900001": None}).ok  # changed since the backup
     screen.get_by_role("button", name="Restore From Backup").click()
-    expect(screen.get_by_role("dialog").get_by_role("button", name="Choose File")).to_be_visible()
+    with screen.expect_file_chooser() as chooser:
+        screen.get_by_role("dialog").get_by_role("button", name="Choose File").click()
+    chooser.value.set_files(backup.value.path())
+    screen.get_by_role("dialog").get_by_label("Password").fill("a-new-beta-password")
+    screen.get_by_role("dialog").get_by_role("button", name="Restore").click()
+    wait_until(lambda: 900001 in server.config()["series"])  # back, as the backup has it
+    assert connections(server) == CONNECTIONS
     assert_accessible(screen)

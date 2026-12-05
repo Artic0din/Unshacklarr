@@ -98,7 +98,7 @@ def downstream(tmp_path, monkeypatch):
             monkeypatch.delenv(name, raising=False)
         for name, value in (env or {}).items():
             monkeypatch.setenv(name, value)
-        sonarr, unshackle = harness.FakeSonarr(), harness.FakeUnshackle()
+        sonarr, unshackle = harness.FakeSonarr(tmp_path / "downloads"), harness.FakeUnshackle()
         monkeypatch.setattr(requests.Session, "request", sonarr.request)
         monkeypatch.setattr(unshacklarr.backend.Unshackle, "call", unshackle.call)
         importlib.reload(unshacklarr.sync)
