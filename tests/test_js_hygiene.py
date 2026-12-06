@@ -10,12 +10,15 @@ INDEX_HTML = ROOT / "unshacklarr" / "static" / "index.html"
 DEMO_JS = ROOT / "demo" / "demo.js"
 
 TOP_LEVEL_FUNC = re.compile(r"^(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_$]*)\s*\(")
-TOP_LEVEL_ARROW = re.compile(r"^(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>")
+TOP_LEVEL_ARROW = re.compile(
+    r"^(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>"
+)
+# shortcut: a name in a comment, string or its own recursive call counts as a use; parse the JS if that lets one through.
 IDENT = re.compile(r"\b[A-Za-z_][A-Za-z0-9_$]*\b")
 
 
 def test_no_unused_top_level_js_helpers():
-    js_files = sorted(JS_DIR.glob("*.js"))
+    js_files = sorted(JS_DIR.rglob("*.js"))
     sources = {p: p.read_text(encoding="utf8") for p in js_files}
     runtime_text = "\n".join([
         *sources.values(),
