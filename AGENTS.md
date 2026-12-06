@@ -1,5 +1,25 @@
 # AGENTS.md
 
+Repository rules for `Artic0din/Unshacklarr` (shipped as DownStream). Global rules stay in the workspace `AGENTS.md`.
+
+## Branches
+
+- Beta UI work (screens, shell, the play D wordmark) targets `feat/beta-ui-rebuild`, not `main`. The approved design lives in `docs/design/beta-ui` on that branch.
+- Everything else targets `main`.
+
+## Names
+
+The Python package and module are `unshacklarr`; the command, image and product name are `downstream`. Both commands and both image names stay, for installs from before the rename.
+
+## Checks
+
+- Run the suite the way CI does: `uv sync --locked --group test`, then `TZ=Europe/Paris uv run --group test pytest -q`. The non-UTC zone is deliberate: it catches dates derived from UTC.
+- CI is defined twice, in `.github/workflows/` and `.forgejo/workflows/`. A change to one gets the matching change in the other.
+
+## Changelog
+
+Add every user-visible change to `CHANGELOG.md` under `## [Unreleased]`. The file ships inside the app as its What's new page, so write entries for the person running it.
+
 ## Agent skills
 
 ### Issue tracker
