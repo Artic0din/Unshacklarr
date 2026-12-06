@@ -6,6 +6,12 @@ import { S, api, day, empty, epLine, esc, failed, glyph, ic, img, live, paint, s
 export const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 export const code = e => `S${String(e.seasonNumber).padStart(2, '0')}E${String(e.episodeNumber).padStart(2, '0')}`;
 export const pct = p => `${Math.floor(p || 0)}%`;  // floor: 99.6% is not done
+export const mini = s => `<span class="thumb mini ${s?.poster ? '' : 'none'}" ${s?.poster ? '' : 'aria-hidden="true"'}>${s?.poster ? img(s.poster) : ic('series')}</span>`;
+// The ladder a series downloads with, as sync.py ladder_of finds it: its own, its service's, the default; off or unknown: none
+export function ladderOf(C, u = {}) {
+  const name = u.ladder || C.service_defaults[u.service]?.ladder || C.settings.quality_ladder || '';
+  return name !== 'off' && C.quality_ladders.some(l => l.name === name) ? name : '';
+}
 export const progress = c => Number(c.live?.progress) || 0;  // a number, whatever the stream carries
 export const aired = e => e.airDateUtc && new Date(e.airDateUtc) <= new Date();
 export const hm = d => d.toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -38,6 +44,18 @@ export function episodesOf(s) {
 export const logo = (s, tag, art = true) => `<${tag} class="logo" id="${tag === 'h1' ? 'view-h' : 'ft-h'}">${art && s.clearlogo ? img(s.clearlogo, s.title)
   : `<span class="tt ${[...s.title].length > 24 ? 'long' : ''}">${esc(s.title)}</span>`}</${tag}>`;
 export const amb = s => s.fanart || s.poster ? `<div class="amb" aria-hidden="true">${img(s.fanart || s.poster)}</div>` : '';
+// Downloads asked group by group, each a job of its own, until one is refused (the server admits ASKED_AT_ONCE, web.py):
+// what was queued before stays queued. The ids queued, the refusal, and both as said: the count first, so it is not lost
+export async function queue(groups, extra) {
+  const queued = [];
+  let refusal = '';
+  for (const episodeIds of groups) {
+    const error = await api('/api/download', { episodeIds, ...extra }).then(() => null, e => e);
+    if (error) { refusal = error.message; break; }
+    queued.push(...episodeIds);
+  }
+  return { queued, refusal, words: [queued.length && `${plural(queued.length, 'episode', 'episodes')} queued`, refusal].filter(Boolean).join('. ') };
+}
 
 /* ---------- Drawing ---------- */
 const drawn = new WeakMap();  // each slot's markup: a live change redraws only the slots it changed, keeping focus in them
