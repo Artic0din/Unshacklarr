@@ -146,3 +146,29 @@ def test_legacy_and_downstream_commands_and_images_both_stay():
         assert re.search(r'retag\.sh\s+\S+\s+"[^"]*/unshacklarr"', text), (
             f"{rel} must retag the legacy unshacklarr image on release"
         )
+
+
+AGENTS = ROOT / "AGENTS.md"
+CHECK_COMMAND = re.compile(r"^-\s+`([^`]+)`\s*$", re.M)
+
+
+def _agents_check_commands() -> list[str]:
+    text = AGENTS.read_text(encoding="utf8")
+    section = re.search(r"(?ms)^## Checks\s*\n(.*?)(?:^## |\Z)", text)
+    assert section, "AGENTS.md must have a ## Checks section"
+    return CHECK_COMMAND.findall(section.group(1))
+
+
+def test_agents_check_commands_run_in_both_ci_workflows():
+    """Every command listed under AGENTS.md ## Checks must appear in both test jobs."""
+    agents_cmds = _agents_check_commands()
+    assert agents_cmds, (
+        "AGENTS.md ## Checks must list at least one fenced check command"
+    )
+    for workflow in (GITHUB_CI, FORGEJO_CI):
+        ci_cmds = _workflow_check_commands(workflow)
+        rel = workflow.relative_to(ROOT).as_posix()
+        for cmd in agents_cmds:
+            assert cmd in ci_cmds, (
+                f"{rel} must run the AGENTS.md check {cmd!r}; got {ci_cmds!r}"
+            )
