@@ -13,7 +13,7 @@ The Python package and module are `unshacklarr`; the command, image and product 
 
 ## Checks
 
-- Run the suite the way CI does: `uv sync --locked --group test`, then `TZ=Europe/Paris uv run --group test pytest -q`. The non-UTC zone is deliberate: it catches dates derived from UTC.
+- Run the suite the way CI does: `uv sync --locked --group test`, then `TZ=Europe/Paris uv run --group test pytest -q`. The zone comes from the upstream author, not the operator: the release-time tests in `tests/test_sync.py` expect Paris wall-clock times, so they fail under any other zone.
 - CI is defined twice, in `.github/workflows/` and `.forgejo/workflows/`. A change to one gets the matching change in the other.
 
 ## Changelog
