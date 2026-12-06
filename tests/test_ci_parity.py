@@ -149,18 +149,39 @@ def test_legacy_and_downstream_commands_and_images_both_stay():
 
 
 AGENTS = ROOT / "AGENTS.md"
-CHECK_COMMAND = re.compile(r"^-\s+`([^`]+)`\s*$", re.M)
+CHECK_COMMAND = re.compile(r"^-\s+`([^`]+)`\s*$")
+# uv sync prepares the env; AGENTS.md ## Checks lists only the checks that follow it
+SETUP_COMMANDS = frozenset({"uv sync --locked --group test"})
 
 
-def _agents_check_commands() -> list[str]:
+def _agents_checks_section() -> str:
     text = AGENTS.read_text(encoding="utf8")
     section = re.search(r"(?ms)^## Checks\s*\n(.*?)(?:^## |\Z)", text)
     assert section, "AGENTS.md must have a ## Checks section"
-    return CHECK_COMMAND.findall(section.group(1))
+    return section.group(1)
+
+
+def _agents_check_commands() -> list[str]:
+    """Fenced check commands under ## Checks; reject other backtick lines so they cannot hide."""
+    body = _agents_checks_section()
+    commands: list[str] = []
+    for raw in body.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        match = CHECK_COMMAND.fullmatch(line)
+        if match:
+            commands.append(match.group(1))
+            continue
+        assert "`" not in line, (
+            "AGENTS.md ## Checks: put each check on its own `- `command`` line "
+            f"(no numbered lists or prose with backticks): {line!r}"
+        )
+    return commands
 
 
 def test_agents_check_commands_run_in_both_ci_workflows():
-    """Every command listed under AGENTS.md ## Checks must appear in both test jobs."""
+    """AGENTS.md ## Checks and both CI test jobs list the same check commands."""
     agents_cmds = _agents_check_commands()
     assert agents_cmds, (
         "AGENTS.md ## Checks must list at least one fenced check command"
@@ -168,7 +189,9 @@ def test_agents_check_commands_run_in_both_ci_workflows():
     for workflow in (GITHUB_CI, FORGEJO_CI):
         ci_cmds = _workflow_check_commands(workflow)
         rel = workflow.relative_to(ROOT).as_posix()
-        for cmd in agents_cmds:
-            assert cmd in ci_cmds, (
-                f"{rel} must run the AGENTS.md check {cmd!r}; got {ci_cmds!r}"
-            )
+        check_cmds = [cmd for cmd in ci_cmds if cmd not in SETUP_COMMANDS]
+        assert check_cmds == agents_cmds, (
+            f"Keep AGENTS.md ## Checks and {rel} in step "
+            f"(after dropping setup {sorted(SETUP_COMMANDS)}): "
+            f"agents={agents_cmds!r} vs ci={check_cmds!r}"
+        )
