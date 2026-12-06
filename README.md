@@ -107,14 +107,15 @@ DownStream connects **Sonarr v5** and **[Unshackle](https://github.com/unshackle
 
 ### With Docker (recommended)
 
-Docker pulls DownStream's prebuilt image (use `:beta` for the new Shelf web UI while `feat/beta-ui-rebuild` is in beta) and builds a companion `unshackle serve` container from source once (x86-64 host).
+Docker pulls DownStream's prebuilt image and builds a companion `unshackle serve` container from source once (x86-64 host). While the Shelf UI lives on `feat/beta-ui-rebuild`, switch the `downstream` image tag in `docker-compose.yml` to `:beta` (`ghcr.io/artic0din/unshacklarr:beta`).
 
-1. **Fetch the compose and environment files:**
+1. **Fetch the compose and environment files, and switch `downstream` to `:beta`:**
 
    ```bash
    mkdir unshacklarr && cd unshacklarr
-   curl -fsSLo docker-compose.yml https://raw.githubusercontent.com/Artic0din/Unshacklarr/main/docker-compose.example.yml
-   curl -fsSLo .env https://raw.githubusercontent.com/Artic0din/Unshacklarr/main/.env.example
+   curl -fsSLo docker-compose.yml https://raw.githubusercontent.com/Artic0din/Unshacklarr/feat/beta-ui-rebuild/docker-compose.example.yml
+   curl -fsSLo .env https://raw.githubusercontent.com/Artic0din/Unshacklarr/feat/beta-ui-rebuild/.env.example
+   sed -i.bak 's|unshacklarr:latest|unshacklarr:beta|' docker-compose.yml && rm docker-compose.yml.bak
    ```
 
 2. **Fill in `.env`:**
@@ -162,8 +163,8 @@ Docker pulls DownStream's prebuilt image (use `:beta` for the new Shelf web UI w
 ### On the host where Unshackle already runs
 
 ```bash
-uv tool install git+https://github.com/Artic0din/Unshacklarr.git
-# or: pipx install git+https://github.com/Artic0din/Unshacklarr.git
+uv tool install git+https://github.com/Artic0din/Unshacklarr.git@feat/beta-ui-rebuild
+# or: pipx install git+https://github.com/Artic0din/Unshacklarr.git@feat/beta-ui-rebuild
 downstream
 ```
 
