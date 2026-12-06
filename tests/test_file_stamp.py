@@ -13,7 +13,7 @@ from unshacklarr.files import write_atomic
 ROOT = Path(__file__).resolve().parent.parent
 # Directory caches cannot rely on st_ino (a directory's inode stays fixed when children are replaced);
 # cards_on_disk pairs directory st_mtime_ns with an explicit 2s coarse-clock re-read window.
-ALLOWED_RAW_MTIME_NS = {("unshacklarr/web.py", "cards_on_disk")}
+ALLOWED_RAW_MTIME_NS = {("unshacklarr/files.py", "file_stamp"), ("unshacklarr/web.py", "cards_on_disk")}
 
 
 def test_read_file_detects_same_tick_same_size_atomic_rewrite(tmp_path, monkeypatch):
@@ -51,38 +51,44 @@ def test_web_caches_detect_same_tick_same_size_atomic_rewrite(tmp_path, monkeypa
     assert web.read_json_cached(cache_file, {}) == {"v": 113}
 
 
+def raw_mtime_uses(rel: str, source: str) -> list[str]:
+    """Each raw .st_mtime_ns in source, outside the functions ALLOWED_RAW_MTIME_NS names for rel."""
+    found: list[str] = []
+
+    class Visitor(ast.NodeVisitor):
+        def __init__(self) -> None:
+            self.scope = "<module>"
+
+        def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+            if (rel, node.name) in ALLOWED_RAW_MTIME_NS:
+                return
+            prev, self.scope = self.scope, node.name
+            self.generic_visit(node)
+            self.scope = prev
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Attribute(self, node: ast.Attribute) -> None:
+            if node.attr == "st_mtime_ns":
+                found.append(f"{rel}:{node.lineno} in {self.scope}")
+            self.generic_visit(node)
+
+    Visitor().visit(ast.parse(source, filename=rel))
+    return found
+
+
+def test_the_guard_scans_files_py_outside_file_stamp():
+    source = (ROOT / "unshacklarr" / "files.py").read_text(encoding="utf8")
+    assert raw_mtime_uses("unshacklarr/files.py", source) == []  # file_stamp itself is allowed
+    cache = source + "\n\ndef cached_read(path):\n    return path.stat().st_mtime_ns\n"
+    assert [v.split(" in ")[1] for v in raw_mtime_uses("unshacklarr/files.py", cache)] == ["cached_read"]
+
+
 def test_file_caches_use_file_stamp():
     violations: list[str] = []
     for path in sorted((ROOT / "unshacklarr").glob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
-        if rel == "unshacklarr/files.py":
-            continue
-        tree = ast.parse(path.read_text(encoding="utf8"), filename=rel)
-
-        class Visitor(ast.NodeVisitor):
-            def __init__(self) -> None:
-                self.scope = "<module>"
-
-            def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-                if (rel, node.name) in ALLOWED_RAW_MTIME_NS:
-                    return
-                prev, self.scope = self.scope, node.name
-                self.generic_visit(node)
-                self.scope = prev
-
-            def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-                if (rel, node.name) in ALLOWED_RAW_MTIME_NS:
-                    return
-                prev, self.scope = self.scope, node.name
-                self.generic_visit(node)
-                self.scope = prev
-
-            def visit_Attribute(self, node: ast.Attribute) -> None:
-                if node.attr == "st_mtime_ns":
-                    violations.append(f"{rel}:{node.lineno} in {self.scope}")
-                self.generic_visit(node)
-
-        Visitor().visit(tree)
+        violations += raw_mtime_uses(rel, path.read_text(encoding="utf8"))
     assert not violations, (
         "Use unshacklarr.files.file_stamp(path) instead of raw .st_mtime_ns so same-tick atomic replaces "
         f"invalidate caches via st_ino: {', '.join(violations)}"
