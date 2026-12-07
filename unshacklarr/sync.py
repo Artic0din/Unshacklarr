@@ -4905,16 +4905,20 @@ def wrong_number(show: dict, ep: dict, asked: str, run) -> dict | None:
             hit.get("match") == "absolute"
             or (hit.get("match") == "title" and hit.get("same"))
         )
-        return (
-            {"service": hit["service"], "match": hit["match"], "unlisted": True}
-            if sure and hit["service"] != asked
-            else None
-        )
+        if sure and hit["service"] != asked:
+            return {
+                "service": hit["service"],
+                "match": hit["match"],
+                "unlisted": True,
+            }
+        return {"untrusted": True} if not hit and found.get("untrusted") else None
     if hit and hit.get("match") in ("title", "absolute") and hit["service"] != asked:
         return {
             "service": hit["service"],
             "match": hit["match"],
         }  # its own title puts it elsewhere
+    if not hit and found.get("untrusted"):
+        return {"untrusted": True}
     if not hit and asked.split(".")[0] in found.get("titled", ()):
         return {}  # its number is another episode's, by that one's title
     return None
@@ -9242,8 +9246,15 @@ def run_episodes(
                             and (wrong := wrong_number(show, ep, service_sxxeyy, run))
                             is not None
                         ):
-                            if not wrong:
-                                why = f"{service_sxxeyy} on {show['service']} is another episode, by its title"
+                            if not wrong.get("service"):
+                                if wrong.get("untrusted"):
+                                    why = f"{show['service']}'s listing does not match this series' titles"
+                                    notify_hint = "Check this series' page and Numbering, then try again."
+                                    card_hint = "Check this series' page and Numbering, then try again"
+                                else:
+                                    why = f"{service_sxxeyy} on {show['service']} is another episode, by its title"
+                                    notify_hint = "Check its Numbering, then try again."
+                                    card_hint = "Check this series' Numbering (its episode table), then try again"
                                 run.say(f"{label}: {why}, not downloaded")
                                 tell_failure(
                                     run,
@@ -9253,17 +9264,13 @@ def run_episodes(
                                         settings,
                                         "error",
                                         f"Failed: {label}",
-                                        f"{why}.\nCheck its Numbering, then try again.",
+                                        f"{why}.\n{notify_hint}",
                                         batch=batch,
                                     ),
                                 )
                                 with counted:
                                     failures += 1
-                                run.finish(
-                                    "failed",
-                                    why,
-                                    "Check this series' Numbering (its episode table), then try again",
-                                )
+                                run.finish("failed", why, card_hint)
                                 continue
                             how = (
                                 "its absolute number"
