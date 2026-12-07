@@ -4888,9 +4888,9 @@ def by_title(show: dict, ep: dict, asked: str, run) -> dict | None:
 
 def wrong_number(show: dict, ep: dict, asked: str, run) -> dict | None:
     """Before the download: the number asked is another episode's, by that one's title (a same-named series
-    elsewhere, seasons numbered apart). Then {"service": where this one's own title puts it} or {} when
-    nowhere. None when nothing says so: a title that merely differs (a translation TMDB lacks on release day)
-    never stops a download."""
+    elsewhere, seasons numbered apart). Returns {"service": ...} when this episode's title maps elsewhere,
+    {"untrusted": True} when the listing looks like a different programme, {} when the number belongs to another
+    episode, or None when nothing says so."""
     found = service_listing(show, ep, run)
     if not found:
         return None
@@ -4911,7 +4911,7 @@ def wrong_number(show: dict, ep: dict, asked: str, run) -> dict | None:
                 "match": hit["match"],
                 "unlisted": True,
             }
-        return {"untrusted": True} if not hit and found.get("untrusted") else None
+        return {"untrusted": True} if found.get("untrusted") and not sure else None
     if hit and hit.get("match") in ("title", "absolute") and hit["service"] != asked:
         return {
             "service": hit["service"],
@@ -9238,6 +9238,7 @@ def run_episodes(
                     try:
                         # Its number on the service may hold another episode (a same-named series elsewhere, seasons
                         # numbered apart): its title says so before anything is downloaded
+                        skip_primary = False
                         if (
                             numbering is None
                             and not show.get("programmes")
@@ -9247,89 +9248,105 @@ def run_episodes(
                             is not None
                         ):
                             if not wrong.get("service"):
-                                if wrong.get("untrusted"):
-                                    why = f"{show['service']}'s listing does not match this series' titles"
-                                    notify_hint = "Check this series' page and Numbering, then try again."
-                                    card_hint = "Check this series' page and Numbering, then try again"
+                                if (
+                                    wrong.get("untrusted")
+                                    and (alt := fallback_show(show))
+                                    and service_episode(
+                                        alt, ep["seasonNumber"], ep["episodeNumber"]
+                                    )
+                                ):
+                                    run.say(
+                                        f"{label}: {show['service']}'s listing does not match this series' titles, skipping primary"
+                                    )
+                                    skip_primary = True
                                 else:
-                                    why = f"{service_sxxeyy} on {show['service']} is another episode, by its title"
-                                    notify_hint = "Check its Numbering, then try again."
-                                    card_hint = "Check this series' Numbering (its episode table), then try again"
-                                run.say(f"{label}: {why}, not downloaded")
-                                tell_failure(
-                                    run,
-                                    why,
-                                    lambda: notify_series(
-                                        show,
-                                        settings,
-                                        "error",
-                                        f"Failed: {label}",
-                                        f"{why}.\n{notify_hint}",
-                                        batch=batch,
-                                    ),
+                                    if wrong.get("untrusted"):
+                                        why = f"{show['service']}'s listing does not match this series' titles"
+                                        notify_hint = "Check this series' page and Numbering, then try again."
+                                        card_hint = "Check this series' page and Numbering, then try again"
+                                    else:
+                                        why = f"{service_sxxeyy} on {show['service']} is another episode, by its title"
+                                        notify_hint = (
+                                            "Check its Numbering, then try again."
+                                        )
+                                        card_hint = "Check this series' Numbering (its episode table), then try again"
+                                    run.say(f"{label}: {why}, not downloaded")
+                                    tell_failure(
+                                        run,
+                                        why,
+                                        lambda: notify_series(
+                                            show,
+                                            settings,
+                                            "error",
+                                            f"Failed: {label}",
+                                            f"{why}.\n{notify_hint}",
+                                            batch=batch,
+                                        ),
+                                    )
+                                    with counted:
+                                        failures += 1
+                                    run.finish("failed", why, card_hint)
+                                    continue
+                            else:
+                                how = (
+                                    "its absolute number"
+                                    if wrong.get("match") == "absolute"
+                                    else "its title"
                                 )
-                                with counted:
-                                    failures += 1
-                                run.finish("failed", why, card_hint)
-                                continue
-                            how = (
-                                "its absolute number"
-                                if wrong.get("match") == "absolute"
-                                else "its title"
-                            )
-                            what = (
-                                f"not listed on {show['service']} as {service_sxxeyy}"
-                                if wrong.get("unlisted")
-                                else f"{service_sxxeyy} on {show['service']} is a different episode"
-                            )
-                            run.say(
-                                f"{label}: {what}; found by {how} as {wrong['service']} instead"
-                            )
-                            own = {
-                                k: show[k] for k in NUMBERING if k in show
-                            }  # a retry asks the same again
-                            run.card.update(
-                                serviceEpisode=wrong["service"],
-                                numbering={
-                                    **own,
-                                    "episode_map": {
-                                        **(own.get("episode_map") or {}),
-                                        sxxeyy: wrong["service"],
+                                what = (
+                                    f"not listed on {show['service']} as {service_sxxeyy}"
+                                    if wrong.get("unlisted")
+                                    else f"{service_sxxeyy} on {show['service']} is a different episode"
+                                )
+                                run.say(
+                                    f"{label}: {what}; found by {how} as {wrong['service']} instead"
+                                )
+                                own = {
+                                    k: show[k] for k in NUMBERING if k in show
+                                }  # a retry asks the same again
+                                run.card.update(
+                                    serviceEpisode=wrong["service"],
+                                    numbering={
+                                        **own,
+                                        "episode_map": {
+                                            **(own.get("episode_map") or {}),
+                                            sxxeyy: wrong["service"],
+                                        },
                                     },
-                                },
-                            )
-                            service_sxxeyy = wrong["service"]
-                        ask(service_sxxeyy)
-                        # Nothing under its number: the service may have it under another, found by its title
-                        if (
-                            not videos_in(out)
-                            and int(show.get("parts") or 0) <= 1
-                            and (found := by_title(show, ep, service_sxxeyy, run))
-                        ):
-                            other = found["service"]
-                            how = (
-                                "its absolute number"
-                                if found.get("match") == "absolute"
-                                else "its title"
-                            )
-                            run.say(
-                                f"{label}: not on {show['service']} as {service_sxxeyy}, found by {how} as {other}"
-                            )
-                            service_sxxeyy = other
-                            own = {
-                                k: show[k] for k in NUMBERING if k in show
-                            }  # a retry asks the same again
-                            run.card.update(
-                                serviceEpisode=other,
-                                numbering={
-                                    **own,
-                                    "episode_map": {
-                                        **(own.get("episode_map") or {}),
-                                        sxxeyy: other,
+                                )
+                                service_sxxeyy = wrong["service"]
+                        if not skip_primary:
+                            ask(service_sxxeyy)
+                            # Nothing under its number: the service may have it under another, found by its title
+                            if (
+                                not videos_in(out)
+                                and int(show.get("parts") or 0) <= 1
+                                and (found := by_title(show, ep, service_sxxeyy, run))
+                            ):
+                                other = found["service"]
+                                how = (
+                                    "its absolute number"
+                                    if found.get("match") == "absolute"
+                                    else "its title"
+                                )
+                                run.say(
+                                    f"{label}: not on {show['service']} as {service_sxxeyy}, found by {how} as {other}"
+                                )
+                                service_sxxeyy = other
+                                own = {
+                                    k: show[k] for k in NUMBERING if k in show
+                                }  # a retry asks the same again
+                                run.card.update(
+                                    serviceEpisode=other,
+                                    numbering={
+                                        **own,
+                                        "episode_map": {
+                                            **(own.get("episode_map") or {}),
+                                            sxxeyy: other,
+                                        },
                                     },
-                                },
-                            )
-                            ask(other)
+                                )
+                                ask(other)
                     except Missing as e:
                         if not fallback_show(show):
                             raise

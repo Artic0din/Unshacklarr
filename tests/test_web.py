@@ -5979,6 +5979,19 @@ def test_crossover_first_story_matches_part_numbered_sonarr_title_at_same_number
     # plain single-story without part number and conflicting part numbers are still rejected
     assert 11 not in available
     assert 12 not in available
+    # conflicting part number after the slash is also rejected
+    assert (
+        web.crossover_part(
+            "Reveille / American Dreams (1)", web.usable_title("Reveille (2)")
+        )
+        is False
+    )
+    assert (
+        web.crossover_part(
+            "Reveille / American Dreams", web.usable_title("Reveille (2)")
+        )
+        is True
+    )
 
 
 def test_untrusted_listing_refuses_number_and_absolute_matches_but_keeps_title_and_map(
@@ -6099,6 +6112,7 @@ def test_untrusted_listing_refuses_number_and_absolute_matches_but_keeps_title_a
         "name": "Back to the Hunt",
     }
     # title_matches passes the untrusted flag to sync
+    real_keep_service_list = web.keep_service_list
     monkeypatch.setattr(web, "keep_service_list", lambda *a, **k: None)
     tm = web.title_matches(
         {"service": "SBS", "title": "x"},
@@ -6163,6 +6177,32 @@ def test_untrusted_listing_refuses_number_and_absolute_matches_but_keeps_title_a
     small = web.probe_series({"service": "SBS", "title": "x"}, 1)
     assert small["untrusted"] is False
     assert 1101 in small["available"]
+
+    # untrusted pages produce no season_map suggestions and refuse number-based upgrade lookups
+    monkeypatch.setattr(web, "list_titles", lambda show: service)
+    sonarr_plus = sonarr + [
+        {
+            "id": 1401,
+            "seasonNumber": 14,
+            "episodeNumber": 1,
+            "title": "Newer Season Episode",
+            "airDate": "2026-01-01",
+            "airDateUtc": "2026-01-01T09:00:00Z",
+        }
+    ]
+    monkeypatch.setattr(
+        web.sonarr_sync,
+        "sonarr_get",
+        lambda path, **q: sonarr_plus if path == "episode" else {},
+    )
+    probed_untrusted = web.probe_series({"service": "SBS", "title": "x"}, 1)
+    assert probed_untrusted["untrusted"] is True
+    assert probed_untrusted["season_map"] == {}
+    show = {"service": "SBS", "title": "x"}
+    real_keep_service_list(999, show, probed_untrusted)
+    saved = web.read_json(web.SERVICE_LISTS, {})
+    assert saved["999"].get("untrusted") is True
+    assert web.upgrade_number(saved, {"tvdbId": 999}, show, sonarr[0]) is None
 
 
 def test_the_schedule_knows_each_episodes_latest_download(tmp_path, monkeypatch):

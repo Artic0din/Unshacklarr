@@ -8189,6 +8189,7 @@ def crossover_part(raw_name: str | None, plain_target: str) -> bool:
     return bool(
         first
         and TRAILING_PART.search(plain_target)
+        and not parts_conflict(usable_title(raw_name), plain_target)
         and first == TRAILING_PART.sub("", plain_target)
     )
 
@@ -8990,7 +8991,7 @@ def probe_one(show: dict, series_id: int, title: str, seasons: dict | None) -> d
             if (show.get("season_map") or {}).get(k) != v
             and season_map_holds(k, v, every, available)
         }
-        if len(service_eps) >= SEASON_MAP_FROM
+        if len(service_eps) >= SEASON_MAP_FROM and not untrusted
         else {},
     }
 
@@ -9065,6 +9066,7 @@ def keep_service_list(
             "titles": found["titles"],
             "local_titles": found.get("local_titles") or {},
             "titlesAgree": found.get("titlesAgree", True),
+            **({"untrusted": True} if found.get("untrusted") else {}),
             "v": SERVICE_LIST_FORMAT,
             "matching": SERVICE_LIST_MATCHING,
             **kept,
@@ -9075,7 +9077,8 @@ def keep_service_list(
 
 def title_matches(show: dict, ep: dict) -> dict:
     """For the sync, before a download: where the service has each Sonarr episode (by number, title or absolute
-    number: Sonarr id -> {"service", "match"}) and every number it lists, the list kept for the page too."""
+    number: Sonarr id -> {"service", "match"}), every number it lists, and untrusted=True when the listing looks like
+    another programme; the list is kept for the page too."""
     found = probe_series(show, ep["seriesId"], ep["series"]["title"])
     if not sonarr_sync.instance() and not show.get(
         "page_of"
@@ -11051,6 +11054,8 @@ def upgrade_number(lists: dict, serie: dict, show: dict, e: dict) -> str | None:
         found.get("match") != "title" or found.get("same")
     ):  # a title only when the very title (#12)
         return found["service"]
+    if hit.get("untrusted"):
+        return None
     if own and any(
         m.get("match") == "title" and m["service"].split(".")[0] == own.split(".")[0]
         for m in available.values()
