@@ -9113,7 +9113,7 @@ def refresh_service_lists(now: datetime) -> int:
     if rematch:
         passes = max(1, int(SERVICE_LIST_EVERY // timedelta(hours=1)))
         limit = (len(watched) + passes - 1) // passes
-        start = int(now.timestamp() // 3600) % len(rematch)
+        start = (int(now.timestamp() // 3600) * limit) % len(rematch)
         due.extend((rematch[start:] + rematch[:start])[:limit])
     done = 0
     for tvdb in (

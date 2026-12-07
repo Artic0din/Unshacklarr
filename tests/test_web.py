@@ -5145,6 +5145,18 @@ def test_older_matching_version_refreshes_spread_across_weekly_passes(
         )
     )
     big_asked = []
+
+    def probe_big(show, series_id, title):
+        big_asked.append(series_id)
+        raise web.UnshackleError("service down")
+
+    monkeypatch.setattr(web, "probe_series", probe_big)
+    # Even when every probed series fails, consecutive hours advance by limit (2) so all 200 are visited within 100 passes.
+    assert web.refresh_service_lists(now) == 0
+    assert web.refresh_service_lists(now + timedelta(hours=1)) == 0
+    assert len(big_asked) == 4 and len(set(big_asked)) == 4
+
+    big_asked.clear()
     monkeypatch.setattr(
         web,
         "probe_series",
