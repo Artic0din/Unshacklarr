@@ -8416,8 +8416,18 @@ def match_by_title(
         if (name := usable_title(t.get("name"))) and len(keys_by_name[name]) == 1
     ]
 
+    # what Sonarr itself calls an episode: its title, and TVDB's for that very episode, never TMDB's guess by air date
+    own = titles_of(sonarr_eps, [t for t in tmdb_eps if t.get("episodeId")])
+    part_clashes = lambda name, id_: any(
+        parts_conflict(name, ot) for ot in own.get(id_, ())
+    )
+
     def fits_title(t: dict, name: str) -> list[tuple[str, int]]:
-        hits = [(other, id_) for other, id_ in named if same_title(name, other)]
+        hits = [
+            (other, id_)
+            for other, id_ in named
+            if same_title(name, other) and not part_clashes(name, id_)
+        ]
         if (
             (first := first_story(t.get("name")))
             and len(first) >= 8
@@ -8427,7 +8437,10 @@ def match_by_title(
             hits.extend(
                 (other, id_)
                 for other, id_ in named
-                if other == first and id_ not in seen and not elsewhere(id_, name)
+                if other == first
+                and id_ not in seen
+                and not elsewhere(id_, name)
+                and not part_clashes(name, id_)
             )
         return hits
 
@@ -8471,8 +8484,6 @@ def match_by_title(
         for i, ((t, _), ids) in enumerate(zip(listed, whole))
         if len(ids) != 1 and key(t) not in settled
     ]
-    # what Sonarr itself calls an episode: its title, and TVDB's for that very episode, never TMDB's guess by air date
-    own = titles_of(sonarr_eps, [t for t in tmdb_eps if t.get("episodeId")])
     specials = {e["id"] for e in sonarr_eps if e.get("seasonNumber") == 0}
     for i in open_:  # the one fit through Sonarr's own title, when that title is the name itself (#321)
         name, sure = (
@@ -8528,7 +8539,13 @@ def match_by_title(
             whole[i] = one_of(
                 t,
                 name,
-                {id_ for id_ in best if id_ not in taken and not elsewhere(id_, name)},
+                {
+                    id_
+                    for id_ in best
+                    if id_ not in taken
+                    and not elsewhere(id_, name)
+                    and not part_clashes(name, id_)
+                },
             )
     # marked, so the caller can tell what it knew before from what was added
     return {
@@ -8703,7 +8720,7 @@ def probe_series(
         if (v or {}).get("url")
     }
     if show.get("page_of"):
-        return probe_one(show, series_id, title, None)
+        return probe_one(show, series_id, title, {"only": {int(show["page_of"])}})
     if not pages:
         found = probe_one(show, series_id, title, None)
         if discover:
@@ -8728,6 +8745,10 @@ def probe_series(
             }
             continue
         found["available"].update(part["available"])
+        if part.get("part_conflicts"):
+            found["part_conflicts"] = sorted(
+                set(found.get("part_conflicts") or ()) | set(part["part_conflicts"])
+            )
         found["titles"] += [
             {**t, "page": season} for t in part["titles"]
         ]  # by the page's own numbering, for the page's preview
@@ -8757,14 +8778,17 @@ def probe_one(show: dict, series_id: int, title: str, seasons: dict | None) -> d
         by_key.setdefault(
             f"S{t['season']:02}E{t['number']:02}", t
         )  # a split episode answers to its plain number too
-    every = sonarr_sync.sonarr_get("episode", seriesId=series_id) if series_id else []
+    all_every = (
+        sonarr_sync.sonarr_get("episode", seriesId=series_id) if series_id else []
+    )
+    every = all_every
     if seasons:  # a season on a page of its own is looked for there only
         keep = (
             (lambda n: n in seasons["only"])
             if "only" in seasons
             else (lambda n: n not in seasons["not"])
         )
-        every = [e for e in every if keep(e["seasonNumber"])]
+        every = [e for e in all_every if keep(e["seasonNumber"])]
     sonarr = [e for e in every if e["seasonNumber"] > 0]
     sonarr_eps = [
         {
@@ -8796,23 +8820,41 @@ def probe_one(show: dict, series_id: int, title: str, seasons: dict | None) -> d
         except requests.RequestException as e:
             print(f"TMDB: no titles for {title}: {tmdb_error(e)}", flush=True)
     local = {}  # TVDB's titles in your language, by Sonarr's episode: its own numbering, so no date is needed
+    all_local = {}
     if info.get("tvdbId"):
         try:
             names = tvdb_titles(info["tvdbId"])
-            local = {
+            all_local = {
                 e["id"]: names[k]
-                for e in every
+                for e in all_every
                 if (k := f"S{e['seasonNumber']:02}E{e['episodeNumber']:02}") in names
             }
+            scoped_ids = {e["id"] for e in every}
+            local = {i: n for i, n in all_local.items() if i in scoped_ids}
         except (
             requests.RequestException,
             ValueError,
         ) as e:  # SkyHook down or answering otherwise: without them
             print(f"TVDB: no titles for {title}: {type(e).__name__}", flush=True)
-    tmdb_eps = tmdb_eps + [{"episodeId": i, "names": [n]} for i, n in local.items()]
+    tmdb_base = tmdb_eps
+    tmdb_eps = tmdb_base + [{"episodeId": i, "names": [n]} for i, n in local.items()]
     found = match_by_title(
         service_eps, every, tmdb_eps
     )  # the service's episodes found by their title, whatever their number
+    # When scoped to one page's seasons, service numbers whose titles name another season's episode still belong to it
+    other_titled: set[str] = set()
+    if len(every) < len(all_every):
+        scoped_ids = {e["id"] for e in every}
+        all_tmdb = tmdb_base + [
+            {"episodeId": i, "names": [n]} for i, n in all_local.items()
+        ]
+        other_titled = {
+            k
+            for k, m in match_by_title(service_eps, all_every, all_tmdb).items()
+            if m["episodeId"] not in scoped_ids
+        }
+        if other_titled:
+            found = {k: m for k, m in found.items() if k not in other_titled}
     # the titles its two last rules added are laid over the result at the end: until then every episode is found as
     # before them, so an added title names its own episode and changes how no other is found
     added = {key: m for key, m in found.items() if m.get("added")}
@@ -8825,23 +8867,23 @@ def probe_one(show: dict, series_id: int, title: str, seasons: dict | None) -> d
     # ...and they say so where both number an episode alike: most of those pairs then bear the same title. Words
     # alike in two languages (Jimmy, Danger, Surprise) meet often enough on a French Disney+ against English titles
     # (Shifting Gears), yet its "Aménagements" is Sonarr's "Accommodations" under the very same number
-    pairs = [
-        (a, b)
+    pair_rows = [
+        (raw_a, raw_b, a, b)
         for e in every
         if (
-            a := usable_title(
-                (
-                    by_key.get(
-                        sonarr_sync.service_episode(
-                            show, e["seasonNumber"], e["episodeNumber"]
-                        )
-                        or ""
+            raw_a := (
+                by_key.get(
+                    sonarr_sync.service_episode(
+                        show, e["seasonNumber"], e["episodeNumber"]
                     )
-                    or {}
-                ).get("name")
-            )
+                    or ""
+                )
+                or {}
+            ).get("name")
         )
-        and (b := usable_title(e.get("title")))
+        and (a := usable_title(raw_a))
+        and (raw_b := e.get("title"))
+        and (b := usable_title(raw_b))
     ]
     # ...unless the titles that do meet sit mostly under other numbers: then the numbering differs, not the language
     # (RMC+'s J'irai dormir chez vous: "Mali" is Sonarr's S01E03 and its S17E02), and a title still says another episode
@@ -8855,21 +8897,43 @@ def probe_one(show: dict, series_id: int, title: str, seasons: dict | None) -> d
         key.split(".")[0] != (own_key.get(m["episodeId"]) or "").split(".")[0]
         for key, m in by_title.items()
     )
+    crossover_keys = {
+        key.split(".")[0]
+        for e in every
+        if (
+            key := sonarr_sync.service_episode(
+                show, e["seasonNumber"], e["episodeNumber"]
+            )
+        )
+        and key.split(".")[0] not in by_title
+        and (raw_a := (by_key.get(key) or {}).get("name"))
+        and (b := usable_title(e.get("title")))
+        and crossover_part(raw_a, b)
+    }
     agreeing = (
-        not pairs
-        or 2 * sum(same_title(a, b) for a, b in pairs) >= len(pairs)
+        not pair_rows
+        or 2
+        * sum(
+            same_title(a, b) or crossover_part(raw_a, b) for raw_a, _, a, b in pair_rows
+        )
+        >= len(pair_rows)
         or 2 * moved > len(by_title)
     )
-    comparable = enough(len(by_title)) and agreeing
+    comparable = enough(len(by_title) + len(crossover_keys)) and agreeing
     # When both sides have enough titled episodes in the same language and almost none agree, the listing is
     # likely another programme (e.g. a spin-off on the same service page): do not trust number matches (#324)
     untrusted = (
-        len(pairs) >= UNTRUSTED_PAIRS_FROM
+        len(pair_rows) >= UNTRUSTED_PAIRS_FROM
         and not enough(len(by_title))
-        and sum(not_another(a, b) for a, b in pairs) * 10 < len(pairs)
+        and sum(
+            not_another(a, b) or crossover_part(raw_a, b)
+            for raw_a, _, a, b in pair_rows
+        )
+        * 10
+        < len(pair_rows)
         and same_language(
-            [t.get("name") or "" for t in service_eps],
-            [e.get("title") or "" for e in every],
+            [raw_a for raw_a, _, _, _ in pair_rows],
+            [raw_b for _, raw_b, _, _ in pair_rows],
         )
     )
     # Sonarr's own titles weigh only in the service's language (French, J'irai dormir), not in English against
@@ -8879,7 +8943,15 @@ def probe_one(show: dict, series_id: int, title: str, seasons: dict | None) -> d
         every,
         tmdb_eps,
         own=agreeing
-        and enough(sum(any(same_title(n, o) for o in ours) for n in names)),
+        and enough(
+            sum(
+                any(same_title(n, o) for o in ours)
+                for t in service_eps
+                if (n := usable_title(t.get("name")))
+                and f"S{t['season']:02}E{t['number']:02}" not in crossover_keys
+            )
+            + len(crossover_keys)
+        ),
     )
     own_titles = titles_of(
         every, tmdb_eps
@@ -8889,6 +8961,7 @@ def probe_one(show: dict, series_id: int, title: str, seasons: dict | None) -> d
     )  # and its very stories, in any order
     mapped = show.get("episode_map") or {}
     available = {}  # every Sonarr episode the service has, for the Episodes tab: by number and title, by title, by number
+    part_conflicts: set[int] = set()
 
     def by_its_title(key: str, match: dict) -> dict:
         # "same": not merely close (by mj23au, #12); the first of its stories counts as its very title too, and so do
@@ -8930,7 +9003,13 @@ def probe_one(show: dict, series_id: int, title: str, seasons: dict | None) -> d
             == e["seasonNumber"]
         ):  # nor another season's
             theirs_name = usable_title(hit.get("name"))
-            clash = (
+            has_part_conflict = bool(
+                comparable
+                and theirs_name
+                and known[e["id"]]
+                and any(parts_conflict(theirs_name, t) for t in known[e["id"]])
+            )
+            clash = has_part_conflict or (
                 comparable
                 and theirs_name
                 and known[e["id"]]
@@ -8939,8 +9018,14 @@ def probe_one(show: dict, series_id: int, title: str, seasons: dict | None) -> d
                     for t in known[e["id"]]
                 )
             )
-            if sxxeyy in mapped or (not untrusted and not clash):
+            if sxxeyy in mapped or (
+                not untrusted
+                and not clash
+                and (theirs or "").split(".")[0] not in other_titled
+            ):
                 available[e["id"]] = {"service": theirs, "name": hit.get("name")}
+            elif has_part_conflict:
+                part_conflicts.add(e["id"])
     # Numbered from the series' first episode (Netflix's anime: Sonarr's S02E01, the 13th, is its S02E13; a single
     # season on 6play): by Sonarr's absolute number, in the episode's season, else in the first. Only a number no
     # other episode has there, and whose title doesn't say another episode.
@@ -8971,6 +9056,7 @@ def probe_one(show: dict, series_id: int, title: str, seasons: dict | None) -> d
                 and hit
                 and key not in taken
                 and key not in by_title
+                and key not in other_titled
                 and not clash
             ):
                 available[e["id"]] = {
@@ -9021,7 +9107,11 @@ def probe_one(show: dict, series_id: int, title: str, seasons: dict | None) -> d
                 if "." not in key
                 else (key in owned or key.split(".")[0] in owned)
             )
-            hit = None if taken or untrusted else by_key.get(key)
+            hit = (
+                None
+                if taken or untrusted or key.split(".")[0] in other_titled
+                else by_key.get(key)
+            )
         checks.append(
             {
                 "sxxeyy": sxxeyy,
@@ -9045,9 +9135,11 @@ def probe_one(show: dict, series_id: int, title: str, seasons: dict | None) -> d
         # page offers Sonarr's titles in your language (Sonarr 5)
         "titlesAgree": agreeing,
         "untrusted": untrusted,
+        **({"part_conflicts": sorted(part_conflicts)} if part_conflicts else {}),
         # the service's numbers some Sonarr episode's title points to
         "titled": sorted(
             set(by_title)
+            | other_titled
             | {
                 a["service"].split(".")[0]
                 for a in available.values()
@@ -9094,7 +9186,7 @@ SERVICE_LIST_FORMAT = (
     2  # 2: title matches say whether they are the episode's very title ("same", 1.5.0)
 )
 SERVICE_LIST_MATCHING = (
-    1  # bump when title-matching rules change: kept listings re-list over a week
+    2  # bump when title-matching rules change: kept listings re-list over a week
 )
 service_lists_lock = (
     threading.Lock()
@@ -9152,6 +9244,11 @@ def keep_service_list(
             "local_titles": found.get("local_titles") or {},
             "titlesAgree": found.get("titlesAgree", True),
             **({"untrusted": True} if found.get("untrusted") else {}),
+            **(
+                {"part_conflicts": sorted(found["part_conflicts"])}
+                if found.get("part_conflicts")
+                else {}
+            ),
             "v": SERVICE_LIST_FORMAT,
             "matching": SERVICE_LIST_MATCHING,
             **kept,
@@ -9180,6 +9277,11 @@ def title_matches(show: dict, ep: dict) -> dict:
         "listed": listed,
         "titled": set(found.get("titled") or ()),
         **({"untrusted": True} if found.get("untrusted") else {}),
+        **(
+            {"part_conflicts": set(found["part_conflicts"])}
+            if found.get("part_conflicts")
+            else {}
+        ),
     }  # the numbers another episode's title gives
 
 
@@ -11142,7 +11244,7 @@ def upgrade_number(lists: dict, serie: dict, show: dict, e: dict) -> str | None:
         found.get("match") != "title" or found.get("same")
     ):  # a title only when the very title (#12)
         return found["service"]
-    if hit.get("untrusted"):
+    if hit.get("untrusted") or e["id"] in (hit.get("part_conflicts") or ()):
         return None
     if own and any(
         m.get("match") == "title" and m["service"].split(".")[0] == own.split(".")[0]
@@ -13294,11 +13396,10 @@ def sonarr_codes_of_service(
     code_of = {e["id"]: f"S{e['seasonNumber']:02}E{e['episodeNumber']:02}" for e in eps}
     hit = read_json(SERVICE_LISTS, {}).get(str(tvdb)) or {}
     # of the series' service, URL and numbering now: a listing kept from before a numbering change maps the old way
-    listed = (
-        hit.get("available") or {}
-        if same_listing(hit, show) and hit.get("v") == SERVICE_LIST_FORMAT
-        else {}
-    )
+    valid_listing = same_listing(hit, show) and hit.get("v") == SERVICE_LIST_FORMAT
+    listed = (hit.get("available") or {}) if valid_listing else {}
+    conflicts = set(hit.get("part_conflicts") or ()) if valid_listing else set()
+    untrusted_listing = bool(valid_listing and hit.get("untrusted"))
     found, missing = {}, []
     for code in codes:
         by_list = {
@@ -13312,19 +13413,26 @@ def sonarr_codes_of_service(
             found[code] = code_of[by_list.pop()]
             continue
         # the numbering backwards, an episode the listing puts under another number left out (it is that one, not this)
-        by_number = [
-            e
-            for e in eps
-            if (
-                sonarr_sync.service_episode(show, e["seasonNumber"], e["episodeNumber"])
-                or ""
-            ).split(".")[0]
-            == code
-            and str((listed.get(str(e["id"])) or {}).get("service") or code).split(".")[
-                0
+        by_number = (
+            []
+            if untrusted_listing
+            else [
+                e
+                for e in eps
+                if e["id"] not in conflicts
+                and (
+                    sonarr_sync.service_episode(
+                        show, e["seasonNumber"], e["episodeNumber"]
+                    )
+                    or ""
+                ).split(".")[0]
+                == code
+                and str((listed.get(str(e["id"])) or {}).get("service") or code).split(
+                    "."
+                )[0]
+                == code
             ]
-            == code
-        ]
+        )
         if len(by_number) == 1 and not by_list:
             found[code] = code_of[by_number[0]["id"]]
         else:
