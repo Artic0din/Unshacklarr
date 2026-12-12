@@ -8416,8 +8416,18 @@ def match_by_title(
         if (name := usable_title(t.get("name"))) and len(keys_by_name[name]) == 1
     ]
 
+    # what Sonarr itself calls an episode: its title, and TVDB's for that very episode, never TMDB's guess by air date
+    own = titles_of(sonarr_eps, [t for t in tmdb_eps if t.get("episodeId")])
+    part_clashes = lambda name, id_: any(
+        parts_conflict(name, ot) for ot in own.get(id_, ())
+    )
+
     def fits_title(t: dict, name: str) -> list[tuple[str, int]]:
-        hits = [(other, id_) for other, id_ in named if same_title(name, other)]
+        hits = [
+            (other, id_)
+            for other, id_ in named
+            if same_title(name, other) and not part_clashes(name, id_)
+        ]
         if (
             (first := first_story(t.get("name")))
             and len(first) >= 8
@@ -8427,7 +8437,10 @@ def match_by_title(
             hits.extend(
                 (other, id_)
                 for other, id_ in named
-                if other == first and id_ not in seen and not elsewhere(id_, name)
+                if other == first
+                and id_ not in seen
+                and not elsewhere(id_, name)
+                and not part_clashes(name, id_)
             )
         return hits
 
@@ -8471,8 +8484,6 @@ def match_by_title(
         for i, ((t, _), ids) in enumerate(zip(listed, whole))
         if len(ids) != 1 and key(t) not in settled
     ]
-    # what Sonarr itself calls an episode: its title, and TVDB's for that very episode, never TMDB's guess by air date
-    own = titles_of(sonarr_eps, [t for t in tmdb_eps if t.get("episodeId")])
     specials = {e["id"] for e in sonarr_eps if e.get("seasonNumber") == 0}
     for i in open_:  # the one fit through Sonarr's own title, when that title is the name itself (#321)
         name, sure = (
@@ -8528,7 +8539,13 @@ def match_by_title(
             whole[i] = one_of(
                 t,
                 name,
-                {id_ for id_ in best if id_ not in taken and not elsewhere(id_, name)},
+                {
+                    id_
+                    for id_ in best
+                    if id_ not in taken
+                    and not elsewhere(id_, name)
+                    and not part_clashes(name, id_)
+                },
             )
     # marked, so the caller can tell what it knew before from what was added
     return {
@@ -8986,7 +9003,13 @@ def probe_one(show: dict, series_id: int, title: str, seasons: dict | None) -> d
             == e["seasonNumber"]
         ):  # nor another season's
             theirs_name = usable_title(hit.get("name"))
-            clash = (
+            has_part_conflict = bool(
+                comparable
+                and theirs_name
+                and known[e["id"]]
+                and any(parts_conflict(theirs_name, t) for t in known[e["id"]])
+            )
+            clash = has_part_conflict or (
                 comparable
                 and theirs_name
                 and known[e["id"]]
@@ -9001,7 +9024,7 @@ def probe_one(show: dict, series_id: int, title: str, seasons: dict | None) -> d
                 and (theirs or "").split(".")[0] not in other_titled
             ):
                 available[e["id"]] = {"service": theirs, "name": hit.get("name")}
-            elif clash and any(parts_conflict(theirs_name, t) for t in known[e["id"]]):
+            elif has_part_conflict:
                 part_conflicts.add(e["id"])
     # Numbered from the series' first episode (Netflix's anime: Sonarr's S02E01, the 13th, is its S02E13; a single
     # season on 6play): by Sonarr's absolute number, in the episode's season, else in the first. Only a number no
@@ -9163,7 +9186,7 @@ SERVICE_LIST_FORMAT = (
     2  # 2: title matches say whether they are the episode's very title ("same", 1.5.0)
 )
 SERVICE_LIST_MATCHING = (
-    1  # bump when title-matching rules change: kept listings re-list over a week
+    2  # bump when title-matching rules change: kept listings re-list over a week
 )
 service_lists_lock = (
     threading.Lock()
@@ -13373,11 +13396,10 @@ def sonarr_codes_of_service(
     code_of = {e["id"]: f"S{e['seasonNumber']:02}E{e['episodeNumber']:02}" for e in eps}
     hit = read_json(SERVICE_LISTS, {}).get(str(tvdb)) or {}
     # of the series' service, URL and numbering now: a listing kept from before a numbering change maps the old way
-    listed = (
-        hit.get("available") or {}
-        if same_listing(hit, show) and hit.get("v") == SERVICE_LIST_FORMAT
-        else {}
-    )
+    valid_listing = same_listing(hit, show) and hit.get("v") == SERVICE_LIST_FORMAT
+    listed = (hit.get("available") or {}) if valid_listing else {}
+    conflicts = set(hit.get("part_conflicts") or ()) if valid_listing else set()
+    untrusted_listing = bool(valid_listing and hit.get("untrusted"))
     found, missing = {}, []
     for code in codes:
         by_list = {
@@ -13391,19 +13413,26 @@ def sonarr_codes_of_service(
             found[code] = code_of[by_list.pop()]
             continue
         # the numbering backwards, an episode the listing puts under another number left out (it is that one, not this)
-        by_number = [
-            e
-            for e in eps
-            if (
-                sonarr_sync.service_episode(show, e["seasonNumber"], e["episodeNumber"])
-                or ""
-            ).split(".")[0]
-            == code
-            and str((listed.get(str(e["id"])) or {}).get("service") or code).split(".")[
-                0
+        by_number = (
+            []
+            if untrusted_listing
+            else [
+                e
+                for e in eps
+                if e["id"] not in conflicts
+                and (
+                    sonarr_sync.service_episode(
+                        show, e["seasonNumber"], e["episodeNumber"]
+                    )
+                    or ""
+                ).split(".")[0]
+                == code
+                and str((listed.get(str(e["id"])) or {}).get("service") or code).split(
+                    "."
+                )[0]
+                == code
             ]
-            == code
-        ]
+        )
         if len(by_number) == 1 and not by_list:
             found[code] = code_of[by_number[0]["id"]]
         else:

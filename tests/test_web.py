@@ -3930,6 +3930,34 @@ def test_five_valid_crossover_pairs_do_not_trip_untrusted_guard(tmp_path, monkey
     assert 5 in saved["1"].get("part_conflicts", [])
     assert web.upgrade_number(saved, {"tvdbId": 1}, show, sonarr[4]) is None
 
+    # By-service downloads (sonarr_codes_of_service) also exclude saved part_conflicts
+    monkeypatch.setattr(web, "read_config", lambda: {"series": {1: show}})
+    monkeypatch.setattr(
+        sync,
+        "sonarr_get",
+        lambda path, **q: [{"id": 1}] if path == "series" else sonarr,
+    )
+    assert web.sonarr_codes_of_service(1, ["S01E01", "S01E05"]) == (
+        {"S01E01": "S01E01"},
+        ["S01E05"],
+    )
+
+    # An unnumbered alias that resembles the conflicting title still triggers a part conflict
+    monkeypatch.setattr(
+        sync,
+        "sonarr_get",
+        lambda path, **q: sonarr if path == "episode" else {"tvdbId": 1},
+    )
+    monkeypatch.setattr(
+        web, "tvdb_titles", lambda tvdb_id: {"S01E05": "Under the Wire / Final Hour"}
+    )
+    monkeypatch.setattr(web, "list_titles", lambda show: mixed_service)
+    probed_resemble = web.probe_series(show, 1, "Show")
+    assert 5 not in probed_resemble["available"]
+    assert 5 in probed_resemble.get("part_conflicts", [])
+    sync.title_matches.clear()
+    assert sync.wrong_number(show, conflict_ep, "S01E05", None) == {}
+
 
 def test_the_schedule_knows_each_episodes_latest_download(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSHACKLARR_DATA", str(tmp_path))
