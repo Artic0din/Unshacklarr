@@ -53,7 +53,9 @@ def test_container_sources_are_immutable_and_identifiable():
     repo = "https://github.com/threadalus/unshackle.git"
 
     assert f"ARG UNSHACKLE_REPO={repo}" in core.splitlines()
-
+    assert re.search(
+        r'^ +&& git -C /app remote add origin "\$UNSHACKLE_REPO" ', core, re.MULTILINE
+    )
     assert f"ARG UNSHACKLE_COMMIT={core_commit}" in core
     assert 'git -C /app fetch --depth 1 origin "$UNSHACKLE_COMMIT"' in core
     assert 'test "$(git -C /app rev-parse HEAD)" = "$UNSHACKLE_COMMIT"' in core
