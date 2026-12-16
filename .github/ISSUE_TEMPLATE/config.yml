@@ -9,5 +9,5 @@ contact_links:
     url: https://github.com/unshackle-dl/unshackle/issues
     about: "A service, a login, a CDM, a download Unshackle fails: DownStream only drives unshackle serve, ask Unshackle (GitHub, or its Discord: https://discord.gg/mHYyPaCbFK)."
   - name: 🔒 A security flaw
-    url: https://github.com/OwnzZzZ/Unshacklarr/security/advisories/new
+    url: https://github.com/threadalus/DownStream/security/advisories/new
     about: "Report it privately, never in a public issue."

@@ -353,7 +353,7 @@ docker exec -it unshacklarr unshacklarr reset-password   # Docker (pre-rename co
 | Questions, setup help, feature ideas | **[DownStream Discord](https://discord.gg/5HmNgaGASy)** |
 | Bug in DownStream | **[GitHub Issues](https://github.com/threadalus/Unshacklarr/issues)** (include run log output) |
 | Unshackle services, logins, CDMs, or download errors | **[Unshackle GitHub](https://github.com/unshackle-dl/unshackle/issues)** or **[Unshackle Discord](https://discord.gg/mHYyPaCbFK)** |
-| Security vulnerability | **[Private security advisory](https://github.com/threadalus/Unshacklarr/security/advisories/new)** (never a public issue) |
+| Security vulnerability | **[Private security advisory](https://github.com/threadalus/DownStream/security/advisories/new)** (never a public issue) |
 
 > [!IMPORTANT]
 > **DownStream only drives `unshackle serve` over its API.** It does not log in, download, or decrypt streams itself — service, cookie, and CDM errors reported in run logs belong to Unshackle's GitHub or Discord.

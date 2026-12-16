@@ -46,17 +46,24 @@ def test_container_sources_are_immutable_and_identifiable():
     app = (root / "Dockerfile").read_text()
     github = (root / ".github" / "workflows" / "ci.yml").read_text()
     forgejo = (root / ".forgejo" / "workflows" / "ci.yml").read_text()
-    compose = (root / "docker-compose.example.yml").read_text()
+    services = yaml.safe_load((root / "docker-compose.example.yml").read_text())[
+        "services"
+    ]
+    build = services["unshackle"]["build"]
+    repo = "https://github.com/threadalus/unshackle.git"
+
+    assert f"ARG UNSHACKLE_REPO={repo}" in core.splitlines()
 
     assert f"ARG UNSHACKLE_COMMIT={core_commit}" in core
     assert 'git -C /app fetch --depth 1 origin "$UNSHACKLE_COMMIT"' in core
     assert 'test "$(git -C /app rev-parse HEAD)" = "$UNSHACKLE_COMMIT"' in core
     assert "LABEL org.opencontainers.image.revision=$UNSHACKLE_COMMIT" in core
-    assert f"UNSHACKLE_COMMIT: {core_commit}" in compose
-    # the pin only counts when the build reads this repository's Dockerfile, which knows UNSHACKLE_COMMIT
+    assert build["args"]["UNSHACKLE_REPO"] == repo
+    assert build["args"]["UNSHACKLE_COMMIT"] == core_commit
     assert (
-        "context: https://github.com/threadalus/Unshacklarr.git#main:docker" in compose
+        build["context"] == "https://github.com/threadalus/Unshacklarr.git#main:docker"
     )
+    assert services["downstream"]["image"] == "ghcr.io/threadalus/unshacklarr:latest"
     assert "LABEL org.opencontainers.image.revision=$SOURCE_REVISION" in app
     assert "SOURCE_REVISION=${{ github.sha }}" in github
     assert 'SOURCE_REVISION="$GITHUB_SHA"' in forgejo
