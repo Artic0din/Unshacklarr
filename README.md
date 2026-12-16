@@ -107,14 +107,14 @@ DownStream connects **Sonarr v5** and **[Unshackle](https://github.com/unshackle
 
 ### With Docker (recommended)
 
-Docker pulls DownStream's prebuilt image and builds a companion `unshackle serve` container from source once (x86-64 host). While the Shelf UI lives on `feat/beta-ui-rebuild`, switch the `downstream` image tag in `docker-compose.yml` to `:beta` (`ghcr.io/artic0din/unshacklarr:beta`).
+Docker pulls DownStream's prebuilt image and builds a companion `unshackle serve` container from source once (x86-64 host). While the Shelf UI lives on `feat/beta-ui-rebuild`, switch the `downstream` image tag in `docker-compose.yml` to `:beta` (`ghcr.io/threadalus/unshacklarr:beta`).
 
 1. **Fetch the compose and environment files, and switch `downstream` to `:beta`:**
 
    ```bash
    mkdir unshacklarr && cd unshacklarr
-   curl -fsSLo docker-compose.yml https://raw.githubusercontent.com/Artic0din/Unshacklarr/feat/beta-ui-rebuild/docker-compose.example.yml
-   curl -fsSLo .env https://raw.githubusercontent.com/Artic0din/Unshacklarr/feat/beta-ui-rebuild/.env.example
+   curl -fsSLo docker-compose.yml https://raw.githubusercontent.com/threadalus/Unshacklarr/main/docker-compose.example.yml
+   curl -fsSLo .env https://raw.githubusercontent.com/threadalus/Unshacklarr/main/.env.example
    sed -i.bak 's|unshacklarr:latest|unshacklarr:beta|' docker-compose.yml && rm docker-compose.yml.bak
    ```
 
@@ -163,8 +163,8 @@ Docker pulls DownStream's prebuilt image and builds a companion `unshackle serve
 ### On the host where Unshackle already runs
 
 ```bash
-uv tool install git+https://github.com/Artic0din/Unshacklarr.git@feat/beta-ui-rebuild
-# or: pipx install git+https://github.com/Artic0din/Unshacklarr.git@feat/beta-ui-rebuild
+uv tool install git+https://github.com/threadalus/Unshacklarr.git@feat/beta-ui-rebuild
+# or: pipx install git+https://github.com/threadalus/Unshacklarr.git@feat/beta-ui-rebuild
 downstream
 ```
 
@@ -351,9 +351,9 @@ docker exec -it unshacklarr unshacklarr reset-password   # Docker (pre-rename co
 | Need | Where to go |
 |---|---|
 | Questions, setup help, feature ideas | **[DownStream Discord](https://discord.gg/5HmNgaGASy)** |
-| Bug in DownStream | **[GitHub Issues](https://github.com/Artic0din/Unshacklarr/issues)** (include run log output) |
+| Bug in DownStream | **[GitHub Issues](https://github.com/threadalus/Unshacklarr/issues)** (include run log output) |
 | Unshackle services, logins, CDMs, or download errors | **[Unshackle GitHub](https://github.com/unshackle-dl/unshackle/issues)** or **[Unshackle Discord](https://discord.gg/mHYyPaCbFK)** |
-| Security vulnerability | **[Private security advisory](https://github.com/Artic0din/Unshacklarr/security/advisories/new)** (never a public issue) |
+| Security vulnerability | **[Private security advisory](https://github.com/threadalus/DownStream/security/advisories/new)** (never a public issue) |
 
 > [!IMPORTANT]
 > **DownStream only drives `unshackle serve` over its API.** It does not log in, download, or decrypt streams itself — service, cookie, and CDM errors reported in run logs belong to Unshackle's GitHub or Discord.

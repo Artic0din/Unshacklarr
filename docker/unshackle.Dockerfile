@@ -33,7 +33,7 @@ RUN set -eux; cd /tmp; \
     chmod +x /usr/local/bin/*
 
 # The reviewed fork commit: official v7.0.0 merged into dev, plus the transient approval and redacted authentication contracts.
-ARG UNSHACKLE_REPO=https://github.com/Artic0din/unshackle.git
+ARG UNSHACKLE_REPO=https://github.com/threadalus/unshackle.git
 ARG UNSHACKLE_COMMIT=306f167b956265b47aada64eb3f273618dd5c17d
 RUN git init /app \
     && git -C /app remote add origin "$UNSHACKLE_REPO" \

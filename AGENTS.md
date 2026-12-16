@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Repository rules for `Artic0din/Unshacklarr` (shipped as DownStream). Global rules stay in the workspace `AGENTS.md`.
+Repository rules for `threadalus/Unshacklarr` (shipped as DownStream). Global rules stay in the workspace `AGENTS.md`.
 
 ## Branches
 
@@ -26,7 +26,7 @@ Add every user-visible change to `CHANGELOG.md` under `## [Unreleased]`. The fil
 
 ### Issue tracker
 
-Issues live in GitHub Issues on Artic0din/Unshacklarr (the fork, not upstream OwnzZzZ). See `docs/agents/issue-tracker.md`.
+Issues live in GitHub Issues on threadalus/Unshacklarr (the fork, not upstream OwnzZzZ). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

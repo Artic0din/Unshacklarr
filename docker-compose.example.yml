@@ -22,10 +22,10 @@ services:
   unshackle:
     # Unshackle has no published image: it is built here, once, from its own source
     build:
-      context: https://github.com/Artic0din/Unshacklarr.git#main:docker
+      context: https://github.com/threadalus/Unshacklarr.git#main:docker
       dockerfile: unshackle.Dockerfile
       args:
-        UNSHACKLE_REPO: https://github.com/Artic0din/unshackle.git
+        UNSHACKLE_REPO: https://github.com/threadalus/unshackle.git
         UNSHACKLE_COMMIT: 306f167b956265b47aada64eb3f273618dd5c17d
     image: unshackle-serve:latest
     container_name: unshackle
@@ -41,7 +41,7 @@ services:
     # no ports: only DownStream talks to it, on the Docker network
 
   downstream:
-    image: ghcr.io/artic0din/unshacklarr:latest  # built by the project's CI (also published as .../downstream): nothing to build here
+    image: ghcr.io/threadalus/unshacklarr:latest  # built by the project's CI (also published as .../downstream): nothing to build here
     container_name: downstream
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
