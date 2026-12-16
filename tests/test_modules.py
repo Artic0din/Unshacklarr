@@ -55,7 +55,7 @@ def test_container_sources_are_immutable_and_identifiable():
     assert f"UNSHACKLE_COMMIT: {core_commit}" in compose
     # the pin only counts when the build reads this repository's Dockerfile, which knows UNSHACKLE_COMMIT
     assert (
-        "context: https://github.com/Artic0din/Unshacklarr.git#main:docker" in compose
+        "context: https://github.com/threadalus/Unshacklarr.git#main:docker" in compose
     )
     assert "LABEL org.opencontainers.image.revision=$SOURCE_REVISION" in app
     assert "SOURCE_REVISION=${{ github.sha }}" in github

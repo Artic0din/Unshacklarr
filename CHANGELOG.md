@@ -69,6 +69,9 @@ Every change worth knowing, newest first. The format follows
 
 ### Changed
 
+- **Docker installs** now use `ghcr.io/threadalus/unshacklarr`. If you already use Compose, update the image
+  address in `docker-compose.yml` and keep your current tag. (#605)
+
 - **Error messages name places as the new interface shows them.** A message about the Unshackle connection points to
   Settings › Unshackle, one about cookies or a service's proxies to Services, and one about a decryption device to
   Services › Devices. A message about a setting the new interface leaves out, such as another Sonarr or the download

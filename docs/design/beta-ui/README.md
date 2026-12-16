@@ -5,7 +5,7 @@ Where this design and an issue differ, the design wins.
 
 - Core screens: approved as Shelf v6 on 2026-12-05, recorded in the body of #447.
 - Thirteen brought-back screens: approved on 2026-12-06, recorded in
-  [this comment on #447](https://github.com/Artic0din/Unshacklarr/issues/447#issuecomment-7445272489).
+  [this comment on #447](https://github.com/threadalus/Unshacklarr/issues/447#issuecomment-7445272489).
 
 ## What is here
 
